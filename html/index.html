@@ -1,0 +1,117 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <title>GEM Vehicles — GTA 6 HUD</title>
+    <link rel="stylesheet" href="style.css">
+</head>
+<body>
+    <!-- GTA 6 BONNET INSPECTION STATS CARD -->
+    <div id="stats-card" class="stats-card">
+        <div class="stats-header">
+            <div class="stats-titles">
+                <div class="stats-make" id="veh-make">VAPID</div>
+                <div class="stats-model" id="veh-model">DOMINATOR</div>
+            </div>
+            <div class="make-emblem" id="make-emblem">
+                <span id="make-emblem-text">Vapid</span>
+            </div>
+        </div>
+
+        <div class="stats-body">
+            <div class="stat-row">
+                <div class="stat-meta">
+                    <span class="stat-name">SPEED</span>
+                    <span class="stat-val" id="val-speed">0.0</span>
+                </div>
+                <div class="stat-track">
+                    <div class="stat-fill" id="bar-speed"></div>
+                    <div class="stat-notch" id="notch-speed"></div>
+                </div>
+            </div>
+
+            <div class="stat-row">
+                <div class="stat-meta">
+                    <span class="stat-name">ACCELERATION</span>
+                    <span class="stat-val" id="val-accel">0.0</span>
+                </div>
+                <div class="stat-track">
+                    <div class="stat-fill" id="bar-accel"></div>
+                    <div class="stat-notch" id="notch-accel"></div>
+                </div>
+            </div>
+
+            <div class="stat-row">
+                <div class="stat-meta">
+                    <span class="stat-name">ASPHALT HANDLING</span>
+                    <span class="stat-val" id="val-asphalt">0.0</span>
+                </div>
+                <div class="stat-track">
+                    <div class="stat-fill" id="bar-asphalt"></div>
+                    <div class="stat-notch" id="notch-asphalt"></div>
+                </div>
+            </div>
+
+            <div class="stat-row">
+                <div class="stat-meta">
+                    <span class="stat-name">OFF-ROAD HANDLING</span>
+                    <span class="stat-val" id="val-offroad">0.0</span>
+                </div>
+                <div class="stat-track">
+                    <div class="stat-fill" id="bar-offroad"></div>
+                    <div class="stat-notch" id="notch-offroad"></div>
+                </div>
+            </div>
+
+            <div class="stat-row">
+                <div class="stat-meta">
+                    <span class="stat-name">STRENGTH</span>
+                    <span class="stat-val" id="val-strength">0.0</span>
+                </div>
+                <div class="stat-track">
+                    <div class="stat-fill" id="bar-strength"></div>
+                    <div class="stat-notch" id="notch-strength"></div>
+                </div>
+            </div>
+        </div>
+
+        <div class="stats-footer">
+            <span class="rating-label">RATING</span>
+            <div class="rating-scores">
+                <div class="rating-item">
+                    <span class="rating-num" id="val-offroad-rating">330</span>
+                    <!-- Mountain Off-Road Icon -->
+                    <span class="rating-badge" title="Off-Road Rating">
+                        <svg viewBox="0 0 20 20" width="17" height="17">
+                            <rect x="1" y="1" width="18" height="18" rx="1.8" fill="#ffffff"/>
+                            <path d="M3 16 L8.2 7.2 L11.4 12.2 L13.5 9.2 L17 16 Z" fill="#15141d"/>
+                        </svg>
+                    </span>
+                </div>
+                <div class="rating-item">
+                    <span class="rating-num" id="val-road-rating">458</span>
+                    <!-- Highway Asphalt Icon -->
+                    <span class="rating-badge" title="Asphalt Rating">
+                        <svg viewBox="0 0 20 20" width="17" height="17">
+                            <rect x="1" y="1" width="18" height="18" rx="1.8" fill="#ffffff"/>
+                            <path d="M6.6 3 L4 17 H8.8 L9.3 13.8 H10.7 L11.2 17 H16 L13.4 3 H10.7 L10.5 6.2 H9.5 L9.3 3 Z" fill="#15141d"/>
+                            <rect x="9.45" y="7.8" width="1.1" height="2.4" fill="#ffffff"/>
+                            <rect x="9.45" y="11.4" width="1.1" height="2.2" fill="#ffffff"/>
+                        </svg>
+                    </span>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- SLIM JIM / PAY & SPRAY PROGRESS BAR -->
+    <div id="action-bar" class="action-bar">
+        <div class="action-label" id="action-label">Using Slim Jim...</div>
+        <div class="action-track">
+            <div class="action-fill" id="action-fill"></div>
+        </div>
+    </div>
+
+    <script src="app.js"></script>
+</body>
+</html>

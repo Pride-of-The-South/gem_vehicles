@@ -1,0 +1,1219 @@
+-- =============================================================================
+-- gem_vehicles :: GTA 6-Inspired Vehicle System
+-- =============================================================================
+-- Features:
+--   1. Bonnet Open -> GTA 6 Vehicle Stats Inspection Card (placeholder + custom DB)
+--   2. Driving NPC cars stay unlocked -> carjackable with police alert export
+--   3. Parked cars auto-locked with 3-Tier Security:
+--        • Tier 1 (old/everyday): chance of alarm; no-alarm smash still risks cops
+--        • Tier 2 (newer cars):   always has alarm (red warning icon)
+--        • Tier 3 (supercars):    always has alarm + 150 kph GPS Tracker -> Pay & Spray
+--   4. Slim Jim silent entry ([G] stacked under [E] Smash Window) — no glass, no cops
+-- =============================================================================
+
+local vehStates        = {} -- [veh] = { tier, hasAlarm, hasTracker, initializedLock, unlockedByPlayer, stolen, wasNpcDriven, carjackAlerted, revealedUntil, trackerArmedAt, trackerRemoved, lastTrackerPing, lastBeepAt }
+local isBreakingIn     = false
+local activeInspectVeh = nil
+local statsVisible     = false
+local paySprayBlip     = nil
+local removingTracker  = false
+
+-- Ownership & SQL-synced vehicle state
+local myIdentifier   = nil
+local ownedByPlate   = {} -- synced from server/ownership.lua
+local onlinePlayers  = {}
+local storageBackend = 'sql'
+local ownedBlips     = {} -- [plate] = { blip = handle, veh = handle }
+
+local function removeOwnedBlip(plate)
+    local entry = ownedBlips[plate]
+    if entry then
+        if entry.blip and DoesBlipExist(entry.blip) then
+            RemoveBlip(entry.blip)
+        end
+        ownedBlips[plate] = nil
+    end
+end
+
+local function clearAllOwnedBlips()
+    for plate in pairs(ownedBlips) do
+        removeOwnedBlip(plate)
+    end
+end
+
+local function ensureOwnedBlipAndPersistence(veh, rec, plate, ped)
+    -- Prevent GTA V's world population manager from despawning your owned vehicle!
+    if not IsEntityAMissionEntity(veh) then
+        SetEntityAsMissionEntity(veh, true, true)
+    end
+    SetVehicleHasBeenOwnedByPlayer(veh, true)
+
+    -- Show personal vehicle map blip whenever you are NOT currently sitting inside it
+    local inThisVeh = (GetVehiclePedIsIn(ped, false) == veh)
+    local existing = ownedBlips[plate]
+
+    if inThisVeh then
+        if existing then
+            removeOwnedBlip(plate)
+        end
+        return
+    end
+
+    if existing and existing.veh == veh and existing.blip and DoesBlipExist(existing.blip) then
+        return
+    end
+
+    removeOwnedBlip(plate)
+    local blip = AddBlipForEntity(veh)
+    SetBlipSprite(blip, Config.OwnedVehicleBlipSprite or 225)
+    SetBlipColour(blip, Config.OwnedVehicleBlipColour or 3)
+    SetBlipScale(blip, Config.OwnedVehicleBlipScale or 0.85)
+    SetBlipAsShortRange(blip, false)
+    BeginTextCommandSetBlipName('STRING')
+    AddTextComponentSubstringPlayerName(('Personal Vehicle (%s)'):format(rec.model or plate))
+    EndTextCommandSetBlipName(blip)
+    ownedBlips[plate] = { blip = blip, veh = veh }
+end
+
+local function normalizePlate(plate)
+    if not plate then return '' end
+    return tostring(plate):upper():gsub('^%s*(.-)%s*$', '%1'):gsub('%s+', ' ')
+end
+
+local function getOwnedRecord(veh)
+    if not veh or not DoesEntityExist(veh) then return nil end
+    local plate = normalizePlate(GetVehicleNumberPlateText(veh))
+    if plate == '' then return nil end
+    return ownedByPlate[plate], plate
+end
+
+local function isPlayerOwnerOrFriend(rec)
+    if not rec or not myIdentifier then return false, false end
+    local isOwner = (rec.ownerIdentifier == myIdentifier)
+    local isFriend = (rec.sharedWith ~= nil and rec.sharedWith[myIdentifier] ~= nil)
+    return isOwner, isFriend
+end
+
+-- Future inventory hook (override via exports.gem_vehicles:SetSlimJimChecker(fn))
+local customSlimJimChecker = nil
+
+local function isCallable(v)
+    local t = type(v)
+    if t == 'function' then return true end
+    if t == 'table' then
+        local mt = getmetatable(v)
+        return mt ~= nil and mt.__call ~= nil
+    end
+    return false
+end
+
+local function hasSlimJim()
+    if isCallable(customSlimJimChecker) then
+        local ok, res = pcall(customSlimJimChecker)
+        if ok then return res == true end
+    end
+    return Config.DefaultHasSlimJim == true
+end
+
+-- =============================================================================
+-- HELPERS: ANIMS, SUBTITLES, STREET LOCATION, CLOTHING SUMMARY & POLICE ALERT
+-- =============================================================================
+local function loadAnimDict(dict, timeoutMs)
+    RequestAnimDict(dict)
+    local t = GetGameTimer() + (timeoutMs or 3000)
+    while not HasAnimDictLoaded(dict) and GetGameTimer() < t do
+        Wait(10)
+    end
+    return HasAnimDictLoaded(dict)
+end
+
+local function loadModel(model)
+    RequestModel(model)
+    local t = GetGameTimer() + 4000
+    while not HasModelLoaded(model) and GetGameTimer() < t do
+        Wait(10)
+    end
+    return HasModelLoaded(model)
+end
+
+local function showNotify(text, ms)
+    ClearPrints()
+    BeginTextCommandPrint('STRING')
+    AddTextComponentSubstringPlayerName(text)
+    EndTextCommandPrint(ms or 4500, true)
+end
+
+local function getVehicleMakeAndModel(veh)
+    local mdl = GetEntityModel(veh)
+    local makeRaw  = GetMakeNameFromVehicleModel(mdl)
+    local modelRaw = GetDisplayNameFromVehicleModel(mdl)
+    local makeLbl  = (makeRaw and makeRaw ~= '' and GetLabelText(makeRaw) ~= 'NULL') and GetLabelText(makeRaw) or tostring(makeRaw or 'Unknown')
+    local modelLbl = (modelRaw and modelRaw ~= '' and GetLabelText(modelRaw) ~= 'NULL') and GetLabelText(modelRaw) or tostring(modelRaw or 'Vehicle')
+    return makeLbl, modelLbl
+end
+
+local function getStreetLocation(coords)
+    local s1, s2 = GetStreetNameAtCoord(coords.x, coords.y, coords.z)
+    local street1 = GetStreetNameFromHashKey(s1)
+    local street2 = (s2 and s2 ~= 0) and GetStreetNameFromHashKey(s2) or ''
+    local zoneRaw = GetNameOfZone(coords.x, coords.y, coords.z)
+    local zoneLbl = (zoneRaw and GetLabelText(zoneRaw) ~= 'NULL') and GetLabelText(zoneRaw) or zoneRaw or ''
+
+    local loc = street1 or 'Unknown Street'
+    if street2 ~= '' and street2 ~= street1 then
+        loc = loc .. ' / ' .. street2
+    end
+    if zoneLbl ~= '' then
+        loc = loc .. ', ' .. zoneLbl
+    end
+    return loc
+end
+
+local function describePedClothing(ped)
+    local mdl = GetEntityModel(ped)
+    local gender = 'Ped'
+    if mdl == `mp_m_freemode_01` then
+        gender = 'Male'
+    elseif mdl == `mp_f_freemode_01` then
+        gender = 'Female'
+    else
+        gender = ('Ped(0x%X)'):format(mdl & 0xFFFFFFFF)
+    end
+
+    local topD, topT       = GetPedDrawableVariation(ped, 11), GetPedTextureVariation(ped, 11)
+    local underD, underT   = GetPedDrawableVariation(ped, 8),  GetPedTextureVariation(ped, 8)
+    local pantsD, pantsT   = GetPedDrawableVariation(ped, 4),  GetPedTextureVariation(ped, 4)
+    local shoesD, shoesT   = GetPedDrawableVariation(ped, 6),  GetPedTextureVariation(ped, 6)
+    local maskD            = GetPedDrawableVariation(ped, 1)
+    local vestD            = GetPedDrawableVariation(ped, 9)
+    local hatD, hatT       = GetPedPropIndex(ped, 0), GetPedPropTextureIndex(ped, 0)
+    local glassD           = GetPedPropIndex(ped, 1)
+
+    local parts = {
+        gender,
+        ('Top #%d (tex %d)'):format(topD, topT),
+        ('Undershirt #%d (tex %d)'):format(underD, underT),
+        ('Pants #%d (tex %d)'):format(pantsD, pantsT),
+        ('Shoes #%d (tex %d)'):format(shoesD, shoesT),
+    }
+    if vestD > 0 then parts[#parts + 1] = ('Vest #%d'):format(vestD) end
+    if maskD > 0 then parts[#parts + 1] = ('Mask #%d'):format(maskD) end
+    if hatD >= 0 then parts[#parts + 1] = ('Hat #%d (tex %d)'):format(hatD, hatT) end
+    if glassD >= 0 then parts[#parts + 1] = ('Glasses #%d'):format(glassD) end
+
+    local structured = {
+        gender     = gender,
+        top        = { drawable = topD, texture = topT },
+        undershirt = { drawable = underD, texture = underT },
+        pants      = { drawable = pantsD, texture = pantsT },
+        shoes      = { drawable = shoesD, texture = shoesT },
+        vest       = vestD,
+        mask       = maskD,
+        hat        = { drawable = hatD, texture = hatT },
+        glasses    = glassD,
+    }
+
+    return table.concat(parts, ' | '), structured
+end
+
+local function triggerPoliceAlert(alertType, veh)
+    local ped = PlayerPedId()
+    local coords = (veh and DoesEntityExist(veh)) and GetEntityCoords(veh) or GetEntityCoords(ped)
+    local make, model = 'Unknown', 'Unknown'
+    local plate = 'UNKNOWN'
+    if veh and DoesEntityExist(veh) then
+        make, model = getVehicleMakeAndModel(veh)
+        plate = (GetVehicleNumberPlateText(veh) or 'UNKNOWN'):gsub('^%s*(.-)%s*$', '%1')
+    end
+
+    local clothingText, clothingData = describePedClothing(ped)
+    local location = getStreetLocation(coords)
+
+    local payload = {
+        type         = alertType or 'VEHICLE_THEFT',
+        make         = make,
+        model        = model,
+        plate        = plate,
+        clothing     = clothingText,
+        clothingData = clothingData,
+        location     = location,
+        coords       = { x = coords.x, y = coords.y, z = coords.z },
+    }
+
+    TriggerServerEvent('gem_vehicles:reportPoliceAlert', payload)
+    TriggerEvent('gem_vehicles:clientPoliceAlert', payload)
+end
+
+-- =============================================================================
+-- 3-TIER SECURITY STATE (DETERMINISTIC PER VEHICLE)
+-- =============================================================================
+local function getSecurityTier(veh)
+    if not veh or not DoesEntityExist(veh) then return 0 end
+    local mdl = GetEntityModel(veh)
+    if Config.ExcludedModels[mdl] then return 0 end
+    local override = Config.ModelTierOverrides[mdl]
+    if override ~= nil then return override end
+    local cls = GetVehicleClass(veh)
+    return Config.ClassTiers[cls] or 0
+end
+
+local function deterministicHash(veh)
+    local mdl = GetEntityModel(veh) & 0xFFFF
+    local plate = GetVehicleNumberPlateText(veh) or ''
+    local sum = mdl
+    for i = 1, #plate do
+        sum = (sum * 31 + string.byte(plate, i)) % 1000003
+    end
+    return sum
+end
+
+local function getVehState(veh)
+    local st = vehStates[veh]
+    if st then return st end
+
+    local tier = getSecurityTier(veh)
+    local hasAlarm = false
+    local hasTracker = false
+
+    if tier == 1 then
+        local roll = (deterministicHash(veh) % 100) / 100.0
+        hasAlarm = (roll < Config.Tier1AlarmChance)
+    elseif tier == 2 then
+        hasAlarm = true
+    elseif tier == 3 then
+        hasAlarm = true
+        hasTracker = true
+    end
+
+    st = {
+        tier             = tier,
+        hasAlarm         = hasAlarm,
+        hasTracker       = hasTracker,
+        initializedLock  = false,
+        unlockedByPlayer = false,
+        stolen           = false,
+        wasNpcDriven     = false,
+        carjackAlerted   = false,
+        revealedUntil    = 0,
+        trackerRemoved   = false,
+        trackerArmedAt   = 0,
+        lastTrackerPing  = 0,
+        lastBeepAt       = 0,
+    }
+    vehStates[veh] = st
+    return st
+end
+
+-- =============================================================================
+-- BREAK-IN ACTIONS: SMASH WINDOW ([E]) & SLIM JIM ([G])
+-- =============================================================================
+local function getDoorBoneWorldPos(veh, handleBone, doorBone, fallbackX)
+    local hIdx = GetEntityBoneIndexByName(veh, handleBone)
+    if hIdx ~= -1 then
+        local pos = GetWorldPositionOfEntityBone(veh, hIdx)
+        if pos and (pos.x ~= 0.0 or pos.y ~= 0.0 or pos.z ~= 0.0) then
+            return pos
+        end
+    end
+    local dIdx = GetEntityBoneIndexByName(veh, doorBone)
+    if dIdx ~= -1 then
+        local pos = GetWorldPositionOfEntityBone(veh, dIdx)
+        if pos and (pos.x ~= 0.0 or pos.y ~= 0.0 or pos.z ~= 0.0) then
+            local fwd, _, up = GetEntityMatrix(veh)
+            return vector3(
+                pos.x - fwd.x * 0.48 + up.x * 0.06,
+                pos.y - fwd.y * 0.48 + up.y * 0.06,
+                pos.z - fwd.z * 0.48 + up.z * 0.06
+            )
+        end
+    end
+    return GetOffsetFromEntityInWorldCoords(veh, fallbackX, 0.2, 0.2)
+end
+
+local function performSmashWindow(veh, isPassengerSide)
+    if isBreakingIn or not DoesEntityExist(veh) then return end
+    isBreakingIn = true
+
+    CreateThread(function()
+        local ped = PlayerPedId()
+        local st = getVehState(veh)
+        local doorPos = isPassengerSide
+            and getDoorBoneWorldPos(veh, 'handle_pside_f', 'door_pside_f', 0.95)
+            or  getDoorBoneWorldPos(veh, 'handle_dside_f', 'door_dside_f', -0.95)
+
+        TaskTurnPedToFaceCoord(ped, doorPos.x, doorPos.y, doorPos.z, 550)
+        Wait(380)
+
+        -- Elbow / window smash animation
+        local dict = 'veh@break_in@0h@p_m_one@'
+        local anim = isPassengerSide and 'low_force_entry_ps' or 'low_force_entry_ds'
+        if loadAnimDict(dict, 1500) then
+            TaskPlayAnim(ped, dict, anim, 6.0, -4.0, 1250, 16, 0.0, false, false, false)
+        elseif loadAnimDict('melee@unarmed@streamed_variations', 1200) then
+            TaskPlayAnim(ped, 'melee@unarmed@streamed_variations', 'plyr_takedown_front_elbow', 6.0, -4.0, 900, 16, 0.0, false, false, false)
+        end
+
+        Wait(480)
+
+        if DoesEntityExist(veh) then
+            -- Shatter the side window & unlock
+            SmashVehicleWindow(veh, isPassengerSide and 1 or 0)
+            SetVehicleDoorsLocked(veh, 1)
+            SetVehicleDoorsLockedForAllPlayers(veh, false)
+            st.unlockedByPlayer = true
+            st.stolen = true
+            exports.gem_interaction:AttachVehicle(veh)
+
+            if st.hasAlarm then
+                SetVehicleAlarm(veh, true)
+                StartVehicleAlarm(veh)
+                triggerPoliceAlert(st.tier == 3 and 'TIER3_ALARM_BREAK_IN' or 'ALARM_BREAK_IN', veh)
+                showNotify('~r~Car alarm triggered!~s~ Police have been alerted.', 4500)
+            else
+                if math.random() < Config.SmashNoAlarmPoliceChance then
+                    triggerPoliceAlert('WINDOW_SMASH_BREAK_IN', veh)
+                    showNotify('~y~Someone heard the glass shatter!~s~ Police may be on the way.', 4500)
+                else
+                    showNotify('~g~Door unlocked.~s~ No alarm on this vehicle.', 3200)
+                end
+            end
+        end
+
+        Wait(500)
+        ClearPedTasks(ped)
+        isBreakingIn = false
+    end)
+end
+
+local function performSlimJim(veh, isPassengerSide)
+    if isBreakingIn or not DoesEntityExist(veh) then return end
+    if not hasSlimJim() then return end
+    isBreakingIn = true
+
+    CreateThread(function()
+        local ped = PlayerPedId()
+        local st = getVehState(veh)
+        local doorPos = isPassengerSide
+            and getDoorBoneWorldPos(veh, 'handle_pside_f', 'door_pside_f', 0.95)
+            or  getDoorBoneWorldPos(veh, 'handle_dside_f', 'door_dside_f', -0.95)
+
+        TaskTurnPedToFaceCoord(ped, doorPos.x, doorPos.y, doorPos.z, 550)
+        Wait(380)
+
+        -- Attach thin metal slim-jim tool in right hand
+        local toolProp = nil
+        local toolModel = `prop_tool_screwdvr02`
+        if loadModel(toolModel) then
+            toolProp = CreateObject(toolModel, 0.0, 0.0, 0.0, false, true, false)
+            SetEntityCollision(toolProp, false, false)
+            AttachEntityToEntity(toolProp, ped, GetPedBoneIndex(ped, 57005), 0.12, 0.03, -0.02, -80.0, 15.0, 0.0, true, true, false, true, 1, true)
+            SetModelAsNoLongerNeeded(toolModel)
+        end
+
+        -- Upright door-shim / slim-jim working animation
+        local dict = 'anim@amb@clubhouse@tutorial@bkr_tut_ig3@'
+        local anim = 'machinic_loop_mechandplayer'
+        if loadAnimDict(dict, 1500) then
+            TaskPlayAnim(ped, dict, anim, 4.0, -4.0, -1, 1, 0.0, false, false, false)
+        end
+
+        local startMs = GetGameTimer()
+        local durMs   = Config.SlimJimDurationMs
+        local cancelled = false
+
+        while (GetGameTimer() - startMs) < durMs do
+            Wait(0)
+            if not DoesEntityExist(veh) or IsEntityDead(ped) or IsControlJustPressed(0, 73) then
+                cancelled = true
+                break
+            end
+            -- Cancel if player tries to walk away
+            if IsControlPressed(0, 32) or IsControlPressed(0, 33) or IsControlPressed(0, 34) or IsControlPressed(0, 35) then
+                cancelled = true
+                break
+            end
+            local pct = math.min(100.0, ((GetGameTimer() - startMs) / durMs) * 100.0)
+            SendNUIMessage({ action = 'actionBar', show = true, label = 'Using Slim Jim...', progress = pct })
+        end
+
+        SendNUIMessage({ action = 'actionBar', show = false })
+        ClearPedTasks(ped)
+        if toolProp and DoesEntityExist(toolProp) then
+            DeleteEntity(toolProp)
+        end
+
+        if not cancelled and DoesEntityExist(veh) then
+            -- Silent unlock! Window stays intact, NO alarm, NO police alert!
+            SetVehicleDoorsLocked(veh, 1)
+            SetVehicleDoorsLockedForAllPlayers(veh, false)
+            PlaySoundFrontend(-1, 'PIN_BUTTON', 'ATM_SOUNDS', true)
+            st.unlockedByPlayer = true
+            st.stolen = true
+            exports.gem_interaction:AttachVehicle(veh)
+
+            -- Automatically climb into the driver's seat after unlocking!
+            TaskEnterVehicle(ped, veh, 5000, -1, 1.5, 1, 0)
+
+            if st.hasTracker then
+                showNotify('~g~Door unlocked silently.~s~ ~y~Warning:~s~ This Tier 3 vehicle has a GPS tracker.', 5000)
+            else
+                showNotify('~g~Door unlocked silently with Slim Jim.~s~', 3200)
+            end
+        elseif cancelled then
+            showNotify('~y~Cancelled Slim Jim.~s~', 2200)
+        end
+
+        isBreakingIn = false
+    end)
+end
+
+-- =============================================================================
+-- REGISTER LOCKED PARKED CAR BREAK-IN PROMPTS VIA gem_interaction EXPORTS
+-- =============================================================================
+CreateThread(function()
+    Wait(250)
+
+    local function registerLockedDoorRule(boneName, handleBone, fallbackX, isPassengerSide)
+        exports.gem_interaction:AddVehicleBone(boneName, {
+            id           = 'gem_veh_breakin_' .. boneName,
+            viewDist     = 4.2,
+            interactDist = 1.9,
+            priority     = 4,
+            canAttach    = function(veh, _, boneIdx)
+                if boneIdx == -1 then return false end
+                return getSecurityTier(veh) >= 1
+            end,
+            getPos       = function(veh)
+                return getDoorBoneWorldPos(veh, handleBone, boneName, fallbackX)
+            end,
+            canInteract  = function(ctx)
+                if isBreakingIn then return false end
+                local veh = ctx.entity
+                if not veh or not DoesEntityExist(veh) or IsEntityDead(veh) then return false end
+                if exports.gem_interaction:IsVehicleAttached(veh) then return false end
+                if GetEntitySpeed(veh) > 1.0 then return false end
+                -- Must be unoccupied & locked
+                if GetPedInVehicleSeat(veh, -1) ~= 0 then return false end
+                if GetVehicleDoorLockStatus(veh) < 2 then return false end
+                -- Player-owned vehicles use owner lock/access rules, not street break-in
+                local owned = getOwnedRecord(veh)
+                if owned then return false end
+                local st = getVehState(veh)
+                return st.tier >= 1 and not st.unlockedByPlayer
+            end,
+            -- Walk up -> shows crisp 'O' only; press F (Enter Vehicle) -> reveals break-in prompts!
+            canFocus     = function(ctx)
+                local st = getVehState(ctx.entity)
+                return GetGameTimer() < (st.revealedUntil or 0)
+            end,
+            label        = 'Break In - Smash Window',
+            warning      = function(ctx)
+                return getVehState(ctx.entity).hasAlarm == true
+            end,
+            onSelect     = function(ctx)
+                performSmashWindow(ctx.entity, isPassengerSide)
+            end,
+            secondary    = {
+                key         = Config.SlimJimKey,
+                keyCode     = Config.SlimJimKeyCode,
+                label       = 'Use Slim Jim',
+                warning     = false,
+                canInteract = function()
+                    return hasSlimJim()
+                end,
+                onSelect    = function(ctx)
+                    performSlimJim(ctx.entity, isPassengerSide)
+                end,
+            },
+        })
+    end
+
+    registerLockedDoorRule('door_dside_f', 'handle_dside_f', -0.95, false)
+    registerLockedDoorRule('door_pside_f', 'handle_pside_f',  0.95, true)
+end)
+
+-- =============================================================================
+-- PRESS [F] ON A LOCKED PARKED CAR TO REVEAL BREAK-IN / SLIM JIM PROMPTS!
+-- Flow: walk up -> see 'O' -> press F (try handle) -> interact text shows!
+-- =============================================================================
+CreateThread(function()
+    while true do
+        local ped = PlayerPedId()
+        if isBreakingIn or IsPedInAnyVehicle(ped, false) or IsPauseMenuActive() then
+            Wait(250)
+        else
+            local pressedEnter = IsControlJustPressed(0, 23) -- F / Enter Vehicle
+            local pPos = GetEntityCoords(ped)
+
+            if pressedEnter then
+                local bestVeh, bestDist = nil, 2.75
+                local vehicles = GetGamePool('CVehicle')
+                for i = 1, #vehicles do
+                    local veh = vehicles[i]
+                    if DoesEntityExist(veh) and not IsEntityDead(veh) and GetEntitySpeed(veh) < 1.0
+                       and GetPedInVehicleSeat(veh, -1) == 0 and GetVehicleDoorLockStatus(veh) >= 2
+                       and not exports.gem_interaction:IsVehicleAttached(veh) then
+                        local owned = getOwnedRecord(veh)
+                        if not owned and getSecurityTier(veh) >= 1 then
+                            local dL = #(pPos - getDoorBoneWorldPos(veh, 'handle_dside_f', 'door_dside_f', -0.95))
+                            local dR = #(pPos - getDoorBoneWorldPos(veh, 'handle_pside_f', 'door_pside_f',  0.95))
+                            local d  = math.min(dL, dR)
+                            if d < bestDist then
+                                bestDist = d
+                                bestVeh = veh
+                            end
+                        end
+                    end
+                end
+
+                if bestVeh then
+                    local st = getVehState(bestVeh)
+                    st.revealedUntil = GetGameTimer() + 12000
+                    PlaySoundFrontend(-1, 'CLICK_BACK', 'WEB_NAVIGATION_SOUNDS_PHONE', true)
+                end
+            end
+
+            -- Auto-hide revealed prompt if player walks away from that car
+            local now = GetGameTimer()
+            for veh, st in pairs(vehStates) do
+                if st.revealedUntil and st.revealedUntil > now then
+                    if not DoesEntityExist(veh) or #(pPos - GetEntityCoords(veh)) > 4.2 then
+                        st.revealedUntil = 0
+                    end
+                end
+            end
+
+            Wait(0)
+        end
+    end
+end)
+
+-- =============================================================================
+-- TRAFFIC & PARKED CAR LOCK MANAGER (DRIVING = UNLOCKED, PARKED = LOCKED)
+-- =============================================================================
+CreateThread(function()
+    while true do
+        Wait(400)
+        local ped = PlayerPedId()
+        local pPos = GetEntityCoords(ped)
+        local vehicles = GetGamePool('CVehicle')
+        local seenOwnedPlates = {}
+
+        for i = 1, #vehicles do
+            local veh = vehicles[i]
+            if DoesEntityExist(veh) and not IsEntityDead(veh) then
+                -- Keep owned vehicle map blips & anti-despawn active at ANY distance across the map!
+                local owned, plate = getOwnedRecord(veh)
+                if owned then
+                    local isOwner, isFriend = isPlayerOwnerOrFriend(owned)
+                    if isOwner then
+                        seenOwnedPlates[plate] = true
+                        ensureOwnedBlipAndPersistence(veh, owned, plate, ped)
+                    end
+                    if isOwner or isFriend then
+                        exports.gem_interaction:AttachVehicle(veh)
+                    end
+                    -- Enforce synced lock state cleanly
+                    local wantLock = owned.locked and 2 or 1
+                    if not isOwner and not owned.locked then
+                        if owned.accessMode == 'owner' then
+                            wantLock = 2
+                        elseif owned.accessMode == 'friends' and not isFriend then
+                            wantLock = 2
+                        end
+                    end
+                    if GetVehicleDoorLockStatus(veh) ~= wantLock then
+                        SetVehicleDoorsLocked(veh, wantLock)
+                    end
+                else
+                    local vPos = GetEntityCoords(veh)
+                    if #(pPos - vPos) <= 48.0 then
+                        local tier = getSecurityTier(veh)
+                        if tier >= 1 then
+                            local st = getVehState(veh)
+                            local driver = GetPedInVehicleSeat(veh, -1)
+
+                            if driver ~= 0 and driver ~= ped and not IsPedAPlayer(driver) then
+                                -- Actively driven by an NPC -> keep UNLOCKED so players can carjack!
+                                st.wasNpcDriven = true
+                                if GetVehicleDoorLockStatus(veh) >= 2 then
+                                    SetVehicleDoorsLocked(veh, 1)
+                                end
+                            elseif driver == 0 and not st.unlockedByPlayer and not st.wasNpcDriven
+                                   and not IsEntityAMissionEntity(veh)
+                                   and not exports.gem_interaction:IsVehicleAttached(veh) then
+                                -- Unoccupied ambient parked car -> lock it (never locks mission vehicles!)
+                                if not st.initializedLock and GetEntitySpeed(veh) < 0.8 then
+                                    SetVehicleDoorsLocked(veh, 2)
+                                    SetVehicleNeedsToBeHotwired(veh, false)
+                                    st.initializedLock = true
+                                end
+                            end
+                        end
+                    end
+                end
+            end
+        end
+
+        -- Clean up blips for owned vehicles that were deleted, released, or destroyed
+        for plate, entry in pairs(ownedBlips) do
+            if not seenOwnedPlates[plate] or not DoesEntityExist(entry.veh) or IsEntityDead(entry.veh) then
+                removeOwnedBlip(plate)
+            end
+        end
+
+        -- Prune deleted vehicles from state cache
+        for v in pairs(vehStates) do
+            if not DoesEntityExist(v) then
+                vehStates[v] = nil
+            end
+        end
+    end
+end)
+
+-- =============================================================================
+-- NPC CARJACKING MONITOR -> POLICE ALERT EXPORT
+-- =============================================================================
+CreateThread(function()
+    while true do
+        Wait(150)
+        local ped = PlayerPedId()
+
+        -- Detect player actively yanking an NPC out of a vehicle
+        local targetVeh = GetVehiclePedIsTryingToEnter(ped)
+        if targetVeh ~= 0 and DoesEntityExist(targetVeh) then
+            local driver = GetPedInVehicleSeat(targetVeh, -1)
+            if driver ~= 0 and driver ~= ped and not IsPedAPlayer(driver) then
+                local st = getVehState(targetVeh)
+                st.wasNpcDriven = true
+                if IsPedJacking(ped) and not st.carjackAlerted then
+                    st.carjackAlerted = true
+                    st.stolen = true
+                    st.unlockedByPlayer = true
+                    exports.gem_interaction:AttachVehicle(targetVeh)
+
+                    if math.random() < Config.CarjackPoliceChance then
+                        triggerPoliceAlert('CARJACKING', targetVeh)
+                        showNotify('~r~Witness spotted the carjacking!~s~ Police have been alerted.', 4500)
+                    end
+                end
+            end
+        end
+
+        -- Backup check: if player just took the driver seat of an NPC-driven vehicle
+        local curVeh = GetVehiclePedIsIn(ped, false)
+        if curVeh ~= 0 and GetPedInVehicleSeat(curVeh, -1) == ped then
+            local st = vehStates[curVeh]
+            if st and st.wasNpcDriven and not st.carjackAlerted then
+                st.carjackAlerted = true
+                st.stolen = true
+                st.unlockedByPlayer = true
+                if math.random() < Config.CarjackPoliceChance then
+                    triggerPoliceAlert('CARJACKING', curVeh)
+                    showNotify('~r~Witness spotted the carjacking!~s~ Police have been alerted.', 4500)
+                end
+            end
+        end
+    end
+end)
+
+-- =============================================================================
+-- BONNET OPEN -> GTA 6 VEHICLE STATS INSPECTION CARD
+-- =============================================================================
+local function setStatsCardVisible(show, veh)
+    if show and veh and DoesEntityExist(veh) then
+        if activeInspectVeh ~= veh or not statsVisible then
+            local data = GetVehicleStatsData(veh)
+            if data then
+                activeInspectVeh = veh
+                statsVisible = true
+                SendNUIMessage({
+                    action        = 'stats',
+                    show          = true,
+                    make          = data.make,
+                    model         = data.model,
+                    speed         = data.speed,
+                    acceleration  = data.acceleration,
+                    asphalt       = data.asphalt,
+                    offroad       = data.offroad,
+                    strength      = data.strength,
+                    offroadRating = data.offroadRating,
+                    roadRating    = data.roadRating,
+                })
+            end
+        end
+    elseif statsVisible then
+        statsVisible = false
+        activeInspectVeh = nil
+        SendNUIMessage({ action = 'stats', show = false })
+    end
+end
+
+local hoodOpenedAt = 0
+
+-- React ONLY when THIS local player opens/closes the hood via gem_interaction!
+AddEventHandler('gem_interaction:vehicleDoorToggled', function(veh, doorIdx, isNowOpen)
+    if doorIdx ~= 4 then return end
+    if isNowOpen then
+        hoodOpenedAt = GetGameTimer()
+        setStatsCardVisible(true, veh)
+    elseif activeInspectVeh == veh then
+        setStatsCardVisible(false, nil)
+    end
+end)
+
+-- Keep the active hood stats card open ONLY for the vehicle THIS player opened;
+-- auto-hide if closed, walked away, entered a vehicle, or paused!
+CreateThread(function()
+    while true do
+        if not statsVisible or not activeInspectVeh then
+            Wait(250)
+            goto continue_hood
+        end
+
+        local ped = PlayerPedId()
+        local veh = activeInspectVeh
+        local swingGraceDone = (GetGameTimer() - hoodOpenedAt) > 1200
+        if IsPedInAnyVehicle(ped, false) or IsPauseMenuActive() or IsEntityDead(ped)
+           or not DoesEntityExist(veh)
+           or (swingGraceDone and GetVehicleDoorAngleRatio(veh, 4) <= 0.15) then
+            setStatsCardVisible(false, nil)
+            Wait(250)
+            goto continue_hood
+        end
+
+        local bIdx = GetEntityBoneIndexByName(veh, 'bonnet')
+        local hoodPos = (bIdx ~= -1)
+            and GetWorldPositionOfEntityBone(veh, bIdx)
+            or  GetOffsetFromEntityInWorldCoords(veh, 0.0, 2.0, 0.3)
+
+        if #(GetEntityCoords(ped) - hoodPos) > Config.HoodInspectDist then
+            setStatsCardVisible(false, nil)
+        end
+
+        Wait(200)
+
+        ::continue_hood::
+    end
+end)
+
+-- =============================================================================
+-- OWNED VEHICLE ACCESS ENFORCEMENT (PASSENGERS ONLY / OWNER / FRIENDS)
+-- =============================================================================
+CreateThread(function()
+    while true do
+        Wait(200)
+        local ped = PlayerPedId()
+        local veh = GetVehiclePedIsIn(ped, false)
+        if veh ~= 0 and DoesEntityExist(veh) then
+            local owned = getOwnedRecord(veh)
+            if owned then
+                local isOwner, isFriend = isPlayerOwnerOrFriend(owned)
+                if not isOwner then
+                    local inDriverSeat = (GetPedInVehicleSeat(veh, -1) == ped)
+                    local denied = false
+                    if owned.locked then
+                        denied = true
+                    elseif owned.accessMode == 'owner' then
+                        denied = true
+                    elseif owned.accessMode == 'friends' and not isFriend then
+                        denied = true
+                    elseif owned.accessMode == 'passengers' and inDriverSeat then
+                        denied = true
+                    end
+                    if denied then
+                        TaskLeaveVehicle(ped, veh, 16)
+                        showNotify('~r~Access denied:~s~ Vehicle access is restricted by its owner.', 3500)
+                    end
+                end
+            end
+        end
+    end
+end)
+
+-- =============================================================================
+-- TIER 3 SUPERCAR 150 KPH GPS TRACKER (SOUND ONLY — NO NUI!) & PAY & SPRAY
+-- =============================================================================
+local function clearPaySprayBlip()
+    if paySprayBlip and DoesBlipExist(paySprayBlip) then
+        RemoveBlip(paySprayBlip)
+        paySprayBlip = nil
+    end
+end
+
+local function getNearestPayAndSpray(coords)
+    local best, bestD = nil, 999999.0
+    for i = 1, #Config.PayAndSprayLocations do
+        local shop = Config.PayAndSprayLocations[i]
+        local d = #(coords - shop.coords)
+        if d < bestD then
+            bestD = d
+            best = shop
+        end
+    end
+    return best, bestD
+end
+
+local function ensureNearestPaySprayBlip(coords)
+    local shop = getNearestPayAndSpray(coords)
+    if not shop then return end
+    if not paySprayBlip or not DoesBlipExist(paySprayBlip) then
+        paySprayBlip = AddBlipForCoord(shop.coords.x, shop.coords.y, shop.coords.z)
+        SetBlipSprite(paySprayBlip, 72) -- Pay & Spray / LS Customs spray can icon
+        SetBlipColour(paySprayBlip, 5)
+        SetBlipScale(paySprayBlip, 0.9)
+        SetBlipRoute(paySprayBlip, true)
+        SetBlipRouteColour(paySprayBlip, 5)
+        BeginTextCommandSetBlipName('STRING')
+        AddTextComponentSubstringPlayerName('Pay & Spray (Remove GPS Tracker)')
+        EndTextCommandSetBlipName(paySprayBlip)
+    end
+end
+
+CreateThread(function()
+    while true do
+        local ped = PlayerPedId()
+        local veh = GetVehiclePedIsIn(ped, false)
+
+        if veh == 0 or GetPedInVehicleSeat(veh, -1) ~= ped or IsPauseMenuActive() then
+            clearPaySprayBlip()
+            Wait(350)
+            goto continue_tracker
+        end
+
+        local st = getVehState(veh)
+        if not (st.hasTracker and st.stolen and not st.trackerRemoved) then
+            clearPaySprayBlip()
+            Wait(350)
+            goto continue_tracker
+        end
+
+        local now = GetGameTimer()
+        local vPos = GetEntityCoords(veh)
+        local speedKph = GetEntitySpeed(veh) * 3.6
+        ensureNearestPaySprayBlip(vPos)
+
+        -- Arm grace window on first time driving the stolen Tier 3 car (subtle arm beep only)
+        if st.trackerArmedAt == 0 then
+            st.trackerArmedAt = now + (Config.TrackerGraceSeconds * 1000)
+            PlaySoundFrontend(-1, 'Beep_Green', 'DLC_HEIST_HACKING_SNAKE_SOUNDS', true)
+        end
+
+        -- Reaching 150 kph immediately arms the live speed floor
+        if speedKph >= Config.TrackerMinSpeedKph and now < st.trackerArmedAt then
+            st.trackerArmedAt = now
+        end
+
+        -- Check if player drove into any Pay & Spray bay to strip the tracker
+        local nearestShop, shopDist = getNearestPayAndSpray(vPos)
+        if nearestShop and shopDist < nearestShop.radius and not removingTracker then
+            removingTracker = true
+            CreateThread(function()
+                BringVehicleToHalt(veh, 6.0, 2, false)
+                local startMs = GetGameTimer()
+                local durMs = Config.TrackerRemoveMs
+                while (GetGameTimer() - startMs) < durMs do
+                    Wait(0)
+                    if not DoesEntityExist(veh) or GetVehiclePedIsIn(PlayerPedId(), false) ~= veh then
+                        SendNUIMessage({ action = 'actionBar', show = false })
+                        removingTracker = false
+                        return
+                    end
+                    local pct = math.min(100.0, ((GetGameTimer() - startMs) / durMs) * 100.0)
+                    SendNUIMessage({ action = 'actionBar', show = true, label = 'Disabling GPS Tracker...', progress = pct })
+                end
+                SendNUIMessage({ action = 'actionBar', show = false })
+                st.trackerRemoved = true
+                SetVehicleAlarm(veh, false)
+                clearPaySprayBlip()
+                PlaySoundFrontend(-1, 'WEAPON_PURCHASE', 'HUD_AMMO_SHOP_SOUNDSET', true)
+                showNotify('~g~GPS Tracker Removed!~s~ Vehicle is now clean.', 5000)
+                removingTracker = false
+            end)
+        end
+
+        -- Sound-only tracker alert when below 150 kph (no NUI!)
+        if not removingTracker then
+            local inGrace = (now < st.trackerArmedAt)
+            local alerting = (not inGrace) and (speedKph < Config.TrackerMinSpeedKph)
+            if alerting then
+                if (now - (st.lastBeepAt or 0)) >= 1100 then
+                    st.lastBeepAt = now
+                    PlaySoundFrontend(-1, 'Beep_Red', 'DLC_HEIST_HACKING_SNAKE_SOUNDS', true)
+                end
+                if (now - st.lastTrackerPing) >= Config.TrackerPingIntervalMs then
+                    st.lastTrackerPing = now
+                    triggerPoliceAlert('TIER3_GPS_TRACKER', veh)
+                end
+            end
+        end
+
+        Wait(120)
+
+        ::continue_tracker::
+    end
+end)
+
+-- =============================================================================
+-- OWNERSHIP SYNC, LOCK/UNLOCK FX & DEVTOOLS / SCRIPT EXPORTS
+-- =============================================================================
+local function findTargetVehicleForControls(plateOverride)
+    local ped = PlayerPedId()
+    local pPos = GetEntityCoords(ped)
+
+    if plateOverride and plateOverride ~= '' then
+        local want = normalizePlate(plateOverride)
+        for _, v in ipairs(GetGamePool('CVehicle')) do
+            if DoesEntityExist(v) and normalizePlate(GetVehicleNumberPlateText(v)) == want then
+                return v
+            end
+        end
+    end
+
+    local inVeh = GetVehiclePedIsIn(ped, false)
+    if inVeh ~= 0 and DoesEntityExist(inVeh) then
+        return inVeh
+    end
+
+    -- Prefer closest player-owned vehicle within 18m, else closest attached/any vehicle within 10m
+    local bestOwned, bestOwnedD = nil, 18.0
+    local bestAny, bestAnyD = nil, 10.0
+    for _, v in ipairs(GetGamePool('CVehicle')) do
+        if DoesEntityExist(v) and not IsEntityDead(v) then
+            local d = #(pPos - GetEntityCoords(v))
+            local rec = getOwnedRecord(v)
+            local isOwner, isFriend = isPlayerOwnerOrFriend(rec)
+            if (isOwner or isFriend) and d < bestOwnedD then
+                bestOwned, bestOwnedD = v, d
+            end
+            if d < bestAnyD then
+                bestAny, bestAnyD = v, d
+            end
+        end
+    end
+    return bestOwned or bestAny
+end
+
+local function playLockChirpAndLights(veh, locked)
+    if not veh or not DoesEntityExist(veh) then return end
+    SetVehicleDoorsLocked(veh, locked and 2 or 1)
+    PlaySoundFromEntity(-1, locked and 'Remote_Control_Fob' or 'Remote_Control_Close', veh, 'PI_Menu_Sounds', false, 0)
+    PlaySoundFrontend(-1, 'PIN_BUTTON', 'ATM_SOUNDS', true)
+    CreateThread(function()
+        local flashes = locked and 1 or 2
+        for _ = 1, flashes do
+            if not DoesEntityExist(veh) then return end
+            SetVehicleLights(veh, 2)
+            Wait(140)
+            if not DoesEntityExist(veh) then return end
+            SetVehicleLights(veh, 0)
+            Wait(130)
+        end
+    end)
+end
+
+RegisterNetEvent('gem_vehicles:initPlayerOwnership', function(data)
+    if type(data) ~= 'table' then return end
+    myIdentifier   = data.identifier
+    ownedByPlate   = data.owned or {}
+    onlinePlayers  = data.players or {}
+    storageBackend = data.storage or 'sql'
+    TriggerEvent('gem_vehicles:ownershipUpdated')
+end)
+
+RegisterNetEvent('gem_vehicles:syncAllOwned', function(allOwned)
+    ownedByPlate = allOwned or {}
+    TriggerEvent('gem_vehicles:ownershipUpdated')
+end)
+
+RegisterNetEvent('gem_vehicles:syncOwnedEntry', function(plate, rec)
+    if not plate then return end
+    ownedByPlate[normalizePlate(plate)] = rec
+    TriggerEvent('gem_vehicles:ownershipUpdated')
+end)
+
+RegisterNetEvent('gem_vehicles:onlinePlayers', function(list)
+    onlinePlayers = list or {}
+    TriggerEvent('gem_vehicles:ownershipUpdated')
+end)
+
+RegisterNetEvent('gem_vehicles:ownershipActionResult', function(ok, msg)
+    if msg and msg ~= '' then
+        showNotify((ok and '~g~' or '~r~') .. tostring(msg) .. '~s~', 3200)
+    end
+    TriggerEvent('gem_vehicles:ownershipUpdated')
+end)
+
+RegisterNetEvent('gem_vehicles:applyLockFx', function(plate, locked, netId)
+    local veh = nil
+    if netId and netId ~= 0 and NetworkDoesNetworkIdExist(netId) then
+        veh = NetworkGetEntityFromNetworkId(netId)
+    end
+    if not veh or not DoesEntityExist(veh) then
+        for _, v in ipairs(GetGamePool('CVehicle')) do
+            if DoesEntityExist(v) and normalizePlate(GetVehicleNumberPlateText(v)) == plate then
+                veh = v
+                break
+            end
+        end
+    end
+    if veh and DoesEntityExist(veh) then
+        playLockChirpAndLights(veh, locked)
+    end
+end)
+
+CreateThread(function()
+    Wait(500)
+    TriggerServerEvent('gem_vehicles:requestOwnershipSync')
+end)
+
+-- =============================================================================
+-- PUBLIC CLIENT EXPORTS (FOR DEVTOOLS, INVENTORY, POLICE, & MISSION SCRIPTS)
+-- =============================================================================
+exports('SetSlimJimChecker', function(fn)
+    customSlimJimChecker = fn
+end)
+
+exports('TriggerPoliceAlert', function(alertType, veh)
+    triggerPoliceAlert(alertType, veh)
+end)
+
+exports('GetVehicleSecurityTier', function(veh)
+    local st = getVehState(veh)
+    return st.tier, st.hasAlarm, st.hasTracker
+end)
+
+exports('IsVehicleTracked', function(veh)
+    local st = vehStates[veh]
+    return st ~= nil and st.hasTracker and st.stolen and not st.trackerRemoved
+end)
+
+exports('RemoveTracker', function(veh)
+    local st = vehStates[veh]
+    if st then
+        st.trackerRemoved = true
+    end
+end)
+
+exports('RefreshOnlinePlayers', function()
+    TriggerServerEvent('gem_vehicles:requestOnlinePlayers')
+end)
+
+exports('GetVehicleControlSnapshot', function()
+    local veh = findTargetVehicleForControls(nil)
+    local current = nil
+    if veh and DoesEntityExist(veh) then
+        local make, model = getVehicleMakeAndModel(veh)
+        local rec, plate = getOwnedRecord(veh)
+        local isOwner, isFriend = isPlayerOwnerOrFriend(rec)
+        current = {
+            plate      = plate,
+            make       = make,
+            model      = model,
+            modelHash  = GetEntityModel(veh),
+            locked     = rec and rec.locked or (GetVehicleDoorLockStatus(veh) >= 2),
+            isOwned    = rec ~= nil,
+            isOwner    = isOwner,
+            isFriend   = isFriend,
+            ownerName  = rec and rec.ownerName or nil,
+            accessMode = rec and rec.accessMode or 'owner',
+            sharedWith = rec and rec.sharedWith or {},
+        }
+    end
+
+    local ownedList = {}
+    for _, rec in pairs(ownedByPlate) do
+        if myIdentifier and rec.ownerIdentifier == myIdentifier then
+            ownedList[#ownedList + 1] = {
+                plate      = rec.plate,
+                model      = rec.model,
+                accessMode = rec.accessMode,
+                locked     = rec.locked,
+                sharedWith = rec.sharedWith or {},
+            }
+        end
+    end
+    table.sort(ownedList, function(a, b) return a.plate < b.plate end)
+
+    return {
+        storage      = storageBackend,
+        myIdentifier = myIdentifier,
+        players      = onlinePlayers,
+        current      = current,
+        ownedList    = ownedList,
+    }
+end)
+
+exports('ClaimNearestVehicle', function()
+    local veh = findTargetVehicleForControls(nil)
+    if not veh or not DoesEntityExist(veh) then
+        showNotify('~y~Get in or stand next to a vehicle first.~s~', 2500)
+        return false
+    end
+    local plate = normalizePlate(GetVehicleNumberPlateText(veh))
+    local make, model = getVehicleMakeAndModel(veh)
+    local mdlHash = GetEntityModel(veh)
+    SetEntityAsMissionEntity(veh, true, true)
+    SetVehicleHasBeenOwnedByPlayer(veh, true)
+    exports.gem_interaction:AttachVehicle(veh)
+    TriggerServerEvent('gem_vehicles:claimVehicle', plate, (make .. ' ' .. model), mdlHash)
+    return true
+end)
+
+exports('ReleaseOwnedVehicle', function(plate)
+    if not plate or plate == '' then return false end
+    local norm = normalizePlate(plate)
+    local entry = ownedBlips[norm]
+    if entry and entry.veh and DoesEntityExist(entry.veh) then
+        SetEntityAsNoLongerNeeded(entry.veh)
+    end
+    removeOwnedBlip(norm)
+    TriggerServerEvent('gem_vehicles:releaseVehicle', norm)
+    return true
+end)
+
+exports('ToggleVehicleLock', function(plateOverride)
+    local veh = findTargetVehicleForControls(plateOverride)
+    if not veh or not DoesEntityExist(veh) then
+        showNotify('~y~No vehicle found nearby.~s~', 2500)
+        return false
+    end
+    local rec, plate = getOwnedRecord(veh)
+    if rec then
+        local isOwner, isFriend = isPlayerOwnerOrFriend(rec)
+        if not isOwner and not isFriend then
+            showNotify('~r~You do not have keys for this vehicle.~s~', 3000)
+            return false
+        end
+        local nextLocked = not rec.locked
+        local netId = NetworkGetEntityIsNetworked(veh) and NetworkGetNetworkIdFromEntity(veh) or 0
+        TriggerServerEvent('gem_vehicles:setLockState', plate, nextLocked, netId)
+        showNotify(nextLocked and '~r~Vehicle Locked.~s~' or '~g~Vehicle Unlocked.~s~', 2200)
+        return true
+    else
+        -- Unowned / attached vehicle local lock toggle
+        local nextLocked = (GetVehicleDoorLockStatus(veh) < 2)
+        playLockChirpAndLights(veh, nextLocked)
+        showNotify(nextLocked and '~r~Vehicle Locked.~s~' or '~g~Vehicle Unlocked.~s~', 2200)
+        return true
+    end
+end)
+
+exports('SetOwnedVehicleAccess', function(plate, mode)
+    if not plate or plate == '' then return false end
+    TriggerServerEvent('gem_vehicles:setAccessMode', normalizePlate(plate), mode)
+    return true
+end)
+
+exports('ToggleOwnedVehicleFriend', function(plate, targetId, targetName)
+    if not plate or plate == '' or not targetId then return false end
+    TriggerServerEvent('gem_vehicles:toggleAllowedPlayer', normalizePlate(plate), targetId, targetName)
+    return true
+end)
+
+AddEventHandler('onResourceStop', function(res)
+    if res ~= GetCurrentResourceName() then return end
+    clearPaySprayBlip()
+    clearAllOwnedBlips()
+    setStatsCardVisible(false, nil)
+end)
