@@ -87,3 +87,37 @@ RegisterNetEvent('gem_vehicles:reportPoliceAlert', function(payload)
     payload.playerName = GetPlayerName(src) or ('ID:' .. tostring(src))
     AlertPolice(payload)
 end)
+
+-- =============================================================================
+-- NETWORKED VEHICLE DOORS / HOOD / TRUNK SYNC (VIA ewe-core)
+-- =============================================================================
+RegisterNetEvent('gem_vehicles:requestSetDoors', function(netId, doorChanges)
+    local src = source
+    if type(netId) ~= 'number' or type(doorChanges) ~= 'table' then return end
+    if GetResourceState('ewe-core') ~= 'started' then return end
+
+    local veh = NetworkGetEntityFromNetworkId(netId)
+    if not veh or veh == 0 or not DoesEntityExist(veh) or GetEntityType(veh) ~= 2 then return end
+
+    -- Validate routing bucket, proximity, and unlock status before syncing doors
+    if GetPlayerRoutingBucket(src) ~= GetEntityRoutingBucket(veh) then return end
+    local ped = GetPlayerPed(src)
+    if not ped or ped == 0 or not DoesEntityExist(ped) then return end
+    if #(GetEntityCoords(ped) - GetEntityCoords(veh)) > 8.0 then return end
+    if GetVehicleDoorLockStatus(veh) > 1 then return end
+
+    -- Sanitize doorChanges to integer keys 0..7 and boolean values only
+    local cleanChanges = {}
+    local count = 0
+    for k, v in pairs(doorChanges) do
+        local idx = tonumber(k)
+        if not idx or (idx % 1 ~= 0) then return end
+        idx = math.floor(idx)
+        if idx < 0 or idx > 7 or type(v) ~= 'boolean' then return end
+        cleanChanges[idx] = v
+        count = count + 1
+    end
+    if count == 0 then return end
+
+    exports['ewe-core']:SetVehicleDoors(veh, cleanChanges)
+end)

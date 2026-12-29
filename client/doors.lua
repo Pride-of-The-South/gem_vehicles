@@ -98,14 +98,31 @@ local function isDoorOpen(veh, doorIdx)
     return GetVehicleDoorAngleRatio(veh, doorIdx) > 0.2
 end
 
+-- Use ewe-core's server-authoritative door state bag on networked vehicles so
+-- hoods, trunks, and paired rear doors stay synced across all nearby players.
+-- Non-networked local vehicles (e.g. client-only mission vans) apply locally.
+local function applySyncedDoors(veh, changes)
+    if NetworkGetEntityIsNetworked(veh) and GetResourceState('ewe-core') == 'started' then
+        local netId = VehToNet(veh)
+        if netId and netId ~= 0 then
+            TriggerServerEvent('gem_vehicles:requestSetDoors', netId, changes)
+            return true
+        end
+    end
+    for idx, open in pairs(changes) do
+        if open then
+            SetVehicleDoorOpen(veh, idx, false, false)
+        else
+            SetVehicleDoorShut(veh, idx, false)
+        end
+    end
+    return false
+end
+
 local function toggleDoor(veh, doorIdx)
     if not DoesEntityExist(veh) then return end
     local opening = not isDoorOpen(veh, doorIdx)
-    if opening then
-        SetVehicleDoorOpen(veh, doorIdx, false, false)
-    else
-        SetVehicleDoorShut(veh, doorIdx, false)
-    end
+    applySyncedDoors(veh, { [doorIdx] = opening })
     PlaySoundFrontend(-1, 'CLICK_BACK', 'WEB_NAVIGATION_SOUNDS_PHONE', true)
 
     -- Quick non-blocking reach gesture if preloaded & ped isn't carrying something
@@ -114,7 +131,7 @@ local function toggleDoor(veh, doorIdx)
         TaskPlayAnim(ped, 'gestures@m@standing@casual', 'gesture_hand_down', 6.0, -4.0, 450, 48, 0.0, false, false, false)
     end
 
-    -- Notify listeners (e.g. bonnet stats card in client/main.lua, trunk inventory, missions)
+    -- Notify listeners locally (so bonnet stats card only shows for THIS player)
     TriggerEvent('gem_vehicles:doorToggled', veh, doorIdx, opening)
 end
 
@@ -197,14 +214,14 @@ local function toggleDoorList(veh, doorIndices)
         end
     end
     local opening = not anyOpen
+    local changes = {}
     for i = 1, #doorIndices do
         local idx = doorIndices[i]
-        if opening then
-            SetVehicleDoorOpen(veh, idx, false, false)
-        else
-            SetVehicleDoorShut(veh, idx, false)
-        end
-        TriggerEvent('gem_vehicles:doorToggled', veh, idx, opening)
+        changes[idx] = opening
+    end
+    applySyncedDoors(veh, changes)
+    for i = 1, #doorIndices do
+        TriggerEvent('gem_vehicles:doorToggled', veh, doorIndices[i], opening)
     end
     PlaySoundFrontend(-1, 'CLICK_BACK', 'WEB_NAVIGATION_SOUNDS_PHONE', true)
 
