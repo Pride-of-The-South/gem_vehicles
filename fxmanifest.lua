@@ -27,5 +27,6 @@ server_scripts {
 }
 
 client_scripts {
+    'client/doors.lua',
     'client/main.lua',
 }

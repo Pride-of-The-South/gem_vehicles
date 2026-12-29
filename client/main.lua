@@ -362,7 +362,7 @@ local function performSmashWindow(veh, isPassengerSide)
             SetVehicleDoorsLockedForAllPlayers(veh, false)
             st.unlockedByPlayer = true
             st.stolen = true
-            exports.gem_interaction:AttachVehicle(veh)
+            GemVehiclesDoors.AttachVehicle(veh)
 
             if st.hasAlarm then
                 SetVehicleAlarm(veh, true)
@@ -449,7 +449,7 @@ local function performSlimJim(veh, isPassengerSide)
             PlaySoundFrontend(-1, 'PIN_BUTTON', 'ATM_SOUNDS', true)
             st.unlockedByPlayer = true
             st.stolen = true
-            exports.gem_interaction:AttachVehicle(veh)
+            GemVehiclesDoors.AttachVehicle(veh)
 
             -- Automatically climb into the driver's seat after unlocking!
             TaskEnterVehicle(ped, veh, 5000, -1, 1.5, 1, 0)
@@ -470,8 +470,8 @@ end
 -- =============================================================================
 -- REGISTER LOCKED PARKED CAR BREAK-IN PROMPTS VIA gem_interaction EXPORTS
 -- =============================================================================
-CreateThread(function()
-    Wait(250)
+local function registerLockedCarBreakInInteractions()
+    if GetResourceState('gem_interaction') ~= 'started' then return end
 
     local function registerLockedDoorRule(boneName, handleBone, fallbackX, isPassengerSide)
         exports.gem_interaction:AddVehicleBone(boneName, {
@@ -490,7 +490,7 @@ CreateThread(function()
                 if isBreakingIn then return false end
                 local veh = ctx.entity
                 if not veh or not DoesEntityExist(veh) or IsEntityDead(veh) then return false end
-                if exports.gem_interaction:IsVehicleAttached(veh) then return false end
+                if GemVehiclesDoors.IsVehicleAttached(veh) then return false end
                 if GetEntitySpeed(veh) > 1.0 then return false end
                 -- Must be unoccupied & locked
                 if GetPedInVehicleSeat(veh, -1) ~= 0 then return false end
@@ -530,6 +530,18 @@ CreateThread(function()
 
     registerLockedDoorRule('door_dside_f', 'handle_dside_f', -0.95, false)
     registerLockedDoorRule('door_pside_f', 'handle_pside_f',  0.95, true)
+end
+
+CreateThread(function()
+    Wait(250)
+    registerLockedCarBreakInInteractions()
+end)
+
+AddEventHandler('onClientResourceStart', function(res)
+    if res == 'gem_interaction' then
+        Wait(250)
+        registerLockedCarBreakInInteractions()
+    end
 end)
 
 -- =============================================================================
@@ -552,7 +564,7 @@ CreateThread(function()
                     local veh = vehicles[i]
                     if DoesEntityExist(veh) and not IsEntityDead(veh) and GetEntitySpeed(veh) < 1.0
                        and GetPedInVehicleSeat(veh, -1) == 0 and GetVehicleDoorLockStatus(veh) >= 2
-                       and not exports.gem_interaction:IsVehicleAttached(veh) then
+                       and not GemVehiclesDoors.IsVehicleAttached(veh) then
                         local owned = getOwnedRecord(veh)
                         if not owned and getSecurityTier(veh) >= 1 then
                             local dL = #(pPos - getDoorBoneWorldPos(veh, 'handle_dside_f', 'door_dside_f', -0.95))
@@ -611,7 +623,7 @@ CreateThread(function()
                         ensureOwnedBlipAndPersistence(veh, owned, plate, ped)
                     end
                     if isOwner or isFriend then
-                        exports.gem_interaction:AttachVehicle(veh)
+                        GemVehiclesDoors.AttachVehicle(veh)
                     end
                     -- Enforce synced lock state cleanly
                     local wantLock = owned.locked and 2 or 1
@@ -641,7 +653,7 @@ CreateThread(function()
                                 end
                             elseif driver == 0 and not st.unlockedByPlayer and not st.wasNpcDriven
                                    and not IsEntityAMissionEntity(veh)
-                                   and not exports.gem_interaction:IsVehicleAttached(veh) then
+                                   and not GemVehiclesDoors.IsVehicleAttached(veh) then
                                 -- Unoccupied ambient parked car -> lock it (never locks mission vehicles!)
                                 if not st.initializedLock and GetEntitySpeed(veh) < 0.8 then
                                     SetVehicleDoorsLocked(veh, 2)
@@ -690,7 +702,7 @@ CreateThread(function()
                     st.carjackAlerted = true
                     st.stolen = true
                     st.unlockedByPlayer = true
-                    exports.gem_interaction:AttachVehicle(targetVeh)
+                    GemVehiclesDoors.AttachVehicle(targetVeh)
 
                     if math.random() < Config.CarjackPoliceChance then
                         triggerPoliceAlert('CARJACKING', targetVeh)
@@ -751,8 +763,8 @@ end
 
 local hoodOpenedAt = 0
 
--- React ONLY when THIS local player opens/closes the hood via gem_interaction!
-AddEventHandler('gem_interaction:vehicleDoorToggled', function(veh, doorIdx, isNowOpen)
+-- React ONLY when THIS local player opens/closes the hood via gem_vehicles!
+AddEventHandler('gem_vehicles:doorToggled', function(veh, doorIdx, isNowOpen)
     if doorIdx ~= 4 then return end
     if isNowOpen then
         hoodOpenedAt = GetGameTimer()
@@ -1155,7 +1167,7 @@ exports('ClaimNearestVehicle', function()
     local mdlHash = GetEntityModel(veh)
     SetEntityAsMissionEntity(veh, true, true)
     SetVehicleHasBeenOwnedByPlayer(veh, true)
-    exports.gem_interaction:AttachVehicle(veh)
+    GemVehiclesDoors.AttachVehicle(veh)
     TriggerServerEvent('gem_vehicles:claimVehicle', plate, (make .. ' ' .. model), mdlHash)
     return true
 end)

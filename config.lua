@@ -1,6 +1,14 @@
 Config = {}
 
 -- =============================================================================
+-- EXTERIOR VEHICLE DOORS, TRUNK & HOOD (VIA gem_interaction)
+-- =============================================================================
+Config.EnableVehicleTrunkAndDoors = true
+Config.VehicleViewDist            = 4.2
+Config.VehicleInteractDist        = 1.85
+Config.VehicleIncludeHood         = true -- Attach 'O' circle to hood (bonnet) when standing at front
+
+-- =============================================================================
 -- HOOD / BONNET STATS INSPECTION UI
 -- =============================================================================
 Config.HoodInspectDist = 3.8 -- Show GTA 6 stats card while hood is open & player is within this distance
