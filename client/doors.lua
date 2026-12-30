@@ -316,6 +316,29 @@ local function toggleDoorList(veh, doorIndices)
 end
 
 -- =============================================================================
+-- MISSION / EXTERNAL TRUNK OUTFIT SUPPRESSION (AUTO-CLEARS ON RESOURCE STOP)
+-- =============================================================================
+local trunkOutfitBlockers = {}
+
+local function isTrunkOutfitBlocked()
+    return next(trunkOutfitBlockers) ~= nil
+end
+
+exports('SetTrunkOutfitEnabled', function(enabled)
+    local owner = GetInvokingResource() or GetCurrentResourceName()
+    if enabled == false then
+        trunkOutfitBlockers[owner] = true
+    else
+        trunkOutfitBlockers[owner] = nil
+    end
+    return not isTrunkOutfitBlocked()
+end)
+
+AddEventHandler('onResourceStop', function(res)
+    trunkOutfitBlockers[res] = nil
+end)
+
+-- =============================================================================
 -- REGISTER EXTERIOR VEHICLE BONES VIA exports.gem_interaction
 -- =============================================================================
 local function registerVehicleDoorInteractions()
@@ -387,7 +410,7 @@ local function registerVehicleDoorInteractions()
                 return savedTrunkOutfit and 'Restore Outfit (Trunk)' or 'Swap Outfit (Trunk)'
             end,
             canInteract = function(ctx)
-                if isSwappingOutfit or not isVehicleUnlockedAndAlive(ctx.entity) then return false end
+                if isTrunkOutfitBlocked() or isSwappingOutfit or not isVehicleUnlockedAndAlive(ctx.entity) then return false end
                 local veh = ctx.entity
                 local hasLeft  = hasValidRearDoor(veh, 2, 'door_dside_r')
                 local hasRight = hasValidRearDoor(veh, 3, 'door_pside_r')
@@ -454,7 +477,7 @@ local function registerVehicleDoorInteractions()
                 return savedTrunkOutfit and 'Restore Outfit (Trunk)' or 'Swap Outfit (Trunk)'
             end,
             canInteract = function(ctx)
-                if isSwappingOutfit or not isVehicleUnlockedAndAlive(ctx.entity) then return false end
+                if isTrunkOutfitBlocked() or isSwappingOutfit or not isVehicleUnlockedAndAlive(ctx.entity) then return false end
                 return isDoorOpen(ctx.entity, 5)
             end,
             onSelect    = function(ctx)
