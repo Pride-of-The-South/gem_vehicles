@@ -422,71 +422,9 @@ local function registerVehicleDoorInteractions()
         },
     })
 
-    -- 2. TRUNK / TAILGATE (door 5 — boot)
-    exports.gem_interaction:AddVehicleBone('boot', {
-        id           = 'gem_veh_trunk',
-        viewDist     = viewDist,
-        interactDist = interactDist,
-        priority     = 0,
-        canAttach    = function(veh, _, boneIdx)
-            if boneIdx == -1 then return false end
-            return GetIsDoorValid(veh, 5) and not IsVehicleDoorDamaged(veh, 5)
-        end,
-        getPos       = function(veh, _, boneIdx, minDim, _)
-            local handleIdx = GetEntityBoneIndexByName(veh, 'handle_boot')
-            if handleIdx ~= -1 then
-                local hPos = GetWorldPositionOfEntityBone(veh, handleIdx)
-                if hPos and (hPos.x ~= 0.0 or hPos.y ~= 0.0 or hPos.z ~= 0.0) then
-                    return hPos
-                end
-            end
+    -- Trunk (door 5 — boot) is handled exclusively by `ewe-inventory` to avoid conflicting prompts.
 
-            local hingePos = GetWorldPositionOfEntityBone(veh, boneIdx)
-            if not hingePos or (hingePos.x == 0.0 and hingePos.y == 0.0 and hingePos.z == 0.0) then
-                return GetOffsetFromEntityInWorldCoords(veh, 0.0, minDim.y - 0.05, 0.25)
-            end
-
-            local hingeLocal = GetOffsetFromEntityGivenWorldCoords(veh, hingePos.x, hingePos.y, hingePos.z)
-            local lipDist = math.max(0.0, math.min(0.95, (hingeLocal.y - minDim.y) - 0.06)) * 0.85
-            local angleRatio = math.max(0.0, math.min(1.0, GetVehicleDoorAngleRatio(veh, 5)))
-            local pitch = angleRatio * 1.15 -- ~66 deg open
-
-            local fwd, _, up = GetEntityMatrix(veh)
-            local backAmt = lipDist * math.cos(pitch) + 0.01
-            local upAmt   = lipDist * math.sin(pitch) - (0.04 * (1.0 - angleRatio))
-
-            return vector3(
-                hingePos.x - fwd.x * backAmt + up.x * upAmt,
-                hingePos.y - fwd.y * backAmt + up.y * upAmt,
-                hingePos.z - fwd.z * backAmt + up.z * upAmt
-            )
-        end,
-        canInteract  = function(ctx)
-            if not isVehicleUnlockedAndAlive(ctx.entity) then return false end
-            return not IsVehicleDoorDamaged(ctx.entity, 5)
-        end,
-        label        = function(ctx)
-            return isDoorOpen(ctx.entity, 5) and 'Close Trunk' or 'Open Trunk'
-        end,
-        onSelect     = function(ctx)
-            toggleDoor(ctx.entity, 5)
-        end,
-        secondary    = {
-            key         = 'G',
-            label       = function()
-                return savedTrunkOutfit and 'Restore Outfit (Trunk)' or 'Swap Outfit (Trunk)'
-            end,
-            canInteract = function(ctx)
-                if isTrunkOutfitBlocked() or isSwappingOutfit or not isVehicleUnlockedAndAlive(ctx.entity) then return false end
-                return isDoorOpen(ctx.entity, 5)
-            end,
-            onSelect    = function(ctx)
-                swapTrunkOutfit(ctx.entity)
-            end,
-        },
-    })
-
-    -- 3. HOOD / BONNET (door 4 — bonnet)
+    -- 2. HOOD / BONNET (door 4 — bonnet)
     if Config.VehicleIncludeHood then
         exports.gem_interaction:AddVehicleBone('bonnet', {
             id           = 'gem_veh_hood',
