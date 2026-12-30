@@ -23,6 +23,90 @@ local CARGO_CLASSES = {
 
 local modelDimCache    = {}
 local attachedVehicles = {}
+local savedTrunkOutfit = nil
+local isSwappingOutfit = false
+
+-- Backup civilian disguise applied from a vehicle trunk/cargo bay (clears gem_police 'clothing' badge!)
+local TRUNK_DISGUISE = {
+    male = {
+        [3]  = { 15, 0 },  -- torso / arms
+        [4]  = { 10, 0 },  -- pants
+        [6]  = { 1, 0 },   -- shoes
+        [8]  = { 15, 0 },  -- undershirt
+        [11] = { 16, 0 },  -- top (hoodie/shirt)
+    },
+    female = {
+        [3]  = { 14, 0 },
+        [4]  = { 6, 0 },
+        [6]  = { 1, 0 },
+        [8]  = { 14, 0 },
+        [11] = { 9, 0 },
+    },
+}
+
+local function swapTrunkOutfit(veh)
+    if isSwappingOutfit or not veh or not DoesEntityExist(veh) then return end
+    isSwappingOutfit = true
+    CreateThread(function()
+        local ped = PlayerPedId()
+        local dict = 'amb@prop_human_bum_bin@base'
+        RequestAnimDict(dict)
+        local cap = GetGameTimer() + 1800
+        while not HasAnimDictLoaded(dict) and GetGameTimer() < cap do Wait(10) end
+        if HasAnimDictLoaded(dict) then
+            TaskPlayAnim(ped, dict, 'base', 4.0, -4.0, -1, 1, 0.0, false, false, false)
+        end
+
+        local ok = true
+        if GetResourceState('ewe-ui') == 'started' then
+            local pOk, res = pcall(function()
+                return exports['ewe-ui']:ProgressBar({
+                    label    = savedTrunkOutfit and 'Restoring Outfit...' or 'Swapping Outfit...',
+                    duration = 2000,
+                })
+            end)
+            if pOk then ok = (res == true) end
+        else
+            Wait(2000)
+        end
+
+        ClearPedTasks(ped)
+        if ok and DoesEntityExist(ped) and not IsEntityDead(ped) then
+            if not savedTrunkOutfit then
+                local snap = { components = {}, hat = { GetPedPropIndex(ped, 0), GetPedPropTextureIndex(ped, 0) } }
+                for _, cid in ipairs({ 1, 3, 4, 6, 8, 11 }) do
+                    snap.components[cid] = {
+                        GetPedDrawableVariation(ped, cid),
+                        GetPedTextureVariation(ped, cid),
+                    }
+                end
+                savedTrunkOutfit = snap
+
+                -- Remove mask & apply clean backup outfit matching male/female freemode
+                SetPedComponentVariation(ped, 1, 0, 0, 0)
+                ClearPedProp(ped, 0)
+                local isMale = (GetEntityModel(ped) == `mp_m_freemode_01`)
+                local preset = isMale and TRUNK_DISGUISE.male or TRUNK_DISGUISE.female
+                for cid, pair in pairs(preset) do
+                    SetPedComponentVariation(ped, cid, pair[1], pair[2], 0)
+                end
+                PlaySoundFrontend(-1, 'SELECT', 'HUD_FRONTEND_DEFAULT_SOUNDSET', true)
+            else
+                for cid, pair in pairs(savedTrunkOutfit.components) do
+                    SetPedComponentVariation(ped, cid, pair[1], pair[2], 0)
+                end
+                if savedTrunkOutfit.hat and savedTrunkOutfit.hat[1] >= 0 then
+                    SetPedPropIndex(ped, 0, savedTrunkOutfit.hat[1], savedTrunkOutfit.hat[2] or 0, true)
+                else
+                    ClearPedProp(ped, 0)
+                end
+                savedTrunkOutfit = nil
+                PlaySoundFrontend(-1, 'BACK', 'HUD_FRONTEND_DEFAULT_SOUNDSET', true)
+            end
+        end
+        isSwappingOutfit = false
+    end)
+end
 
 local function getVehicleDims(veh)
     local mdl = GetEntityModel(veh)
@@ -297,6 +381,22 @@ local function registerVehicleDoorInteractions()
                 toggleDoorList(veh, doors)
             end
         end,
+        secondary    = {
+            key         = 'G',
+            label       = function()
+                return savedTrunkOutfit and 'Restore Outfit (Trunk)' or 'Swap Outfit (Trunk)'
+            end,
+            canInteract = function(ctx)
+                if isSwappingOutfit or not isVehicleUnlockedAndAlive(ctx.entity) then return false end
+                local veh = ctx.entity
+                local hasLeft  = hasValidRearDoor(veh, 2, 'door_dside_r')
+                local hasRight = hasValidRearDoor(veh, 3, 'door_pside_r')
+                return (hasLeft and isDoorOpen(veh, 2)) or (hasRight and isDoorOpen(veh, 3))
+            end,
+            onSelect    = function(ctx)
+                swapTrunkOutfit(ctx.entity)
+            end,
+        },
     })
 
     -- 2. TRUNK / TAILGATE (door 5 — boot)
@@ -348,6 +448,19 @@ local function registerVehicleDoorInteractions()
         onSelect     = function(ctx)
             toggleDoor(ctx.entity, 5)
         end,
+        secondary    = {
+            key         = 'G',
+            label       = function()
+                return savedTrunkOutfit and 'Restore Outfit (Trunk)' or 'Swap Outfit (Trunk)'
+            end,
+            canInteract = function(ctx)
+                if isSwappingOutfit or not isVehicleUnlockedAndAlive(ctx.entity) then return false end
+                return isDoorOpen(ctx.entity, 5)
+            end,
+            onSelect    = function(ctx)
+                swapTrunkOutfit(ctx.entity)
+            end,
+        },
     })
 
     -- 3. HOOD / BONNET (door 4 — bonnet)
