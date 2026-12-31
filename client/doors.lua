@@ -24,26 +24,6 @@ local CARGO_CLASSES = {
 
 local modelDimCache    = {}
 local attachedVehicles = {}
-local savedTrunkOutfit = nil
-local isSwappingOutfit = false
-
--- Backup civilian disguise applied from a vehicle trunk/cargo bay (clears gem_police 'clothing' badge!)
-local TRUNK_DISGUISE = {
-    male = {
-        [3]  = { 15, 0 },  -- torso / arms
-        [4]  = { 10, 0 },  -- pants
-        [6]  = { 1, 0 },   -- shoes
-        [8]  = { 15, 0 },  -- undershirt
-        [11] = { 16, 0 },  -- top (hoodie/shirt)
-    },
-    female = {
-        [3]  = { 14, 0 },
-        [4]  = { 6, 0 },
-        [6]  = { 1, 0 },
-        [8]  = { 14, 0 },
-        [11] = { 9, 0 },
-    },
-}
 
 local function isPlayerAbleToInteract(ped)
     if not ped or ped == 0 or not DoesEntityExist(ped) then return false end
@@ -53,91 +33,6 @@ local function isPlayerAbleToInteract(ped)
     if IsPedInAnyVehicle(ped, false) or IsPauseMenuActive() then return false end
     return true
 end
-
-local function swapTrunkOutfit(veh)
-    if isSwappingOutfit or not veh or not DoesEntityExist(veh) then return end
-    local ped = PlayerPedId()
-    if not isPlayerAbleToInteract(ped) then return end
-    isSwappingOutfit = true
-    CreateThread(function()
-        local okRun, err = pcall(function()
-            local p = PlayerPedId()
-            local dict = 'amb@prop_human_bum_bin@base'
-            RequestAnimDict(dict)
-            local cap = GetGameTimer() + 1800
-            while not HasAnimDictLoaded(dict) and GetGameTimer() < cap do Wait(10) end
-            if HasAnimDictLoaded(dict) then
-                TaskPlayAnim(p, dict, 'base', 4.0, -4.0, -1, 1, 0.0, false, false, false)
-            end
-
-            local ok = true
-            if GetResourceState('ewe-ui') == 'started' then
-                local pOk, res = pcall(function()
-                    return exports['ewe-ui']:ProgressBar({
-                        label    = savedTrunkOutfit and 'Restoring Outfit...' or 'Swapping Outfit...',
-                        duration = 2000,
-                    })
-                end)
-                if pOk then ok = (res == true) end
-            else
-                Wait(2000)
-            end
-
-            ClearPedTasks(p)
-            if ok and DoesEntityExist(p) and not IsEntityDead(p) and DoesEntityExist(veh) then
-                if not savedTrunkOutfit then
-                    local snap = { components = {} }
-                    for _, cid in ipairs({ 1, 3, 4, 6, 8, 11 }) do
-                        snap.components[cid] = {
-                            GetPedDrawableVariation(p, cid),
-                            GetPedTextureVariation(p, cid),
-                        }
-                    end
-                    savedTrunkOutfit = snap
-
-                    -- Remove mask & apply clean backup disguise (leave equipped ewe-inventory props alone!)
-                    SetPedComponentVariation(p, 1, 0, 0, 0)
-                    local isMale = (GetEntityModel(p) == `mp_m_freemode_01`)
-                    local preset = isMale and TRUNK_DISGUISE.male or TRUNK_DISGUISE.female
-                    for cid, pair in pairs(preset) do
-                        SetPedComponentVariation(p, cid, pair[1], pair[2], 0)
-                    end
-                    PlaySoundFrontend(-1, 'SELECT', 'HUD_FRONTEND_DEFAULT_SOUNDSET', true)
-                else
-                    -- Prefer authoritative ewe-core character appearance when available
-                    local restoredViaEwe = false
-                    if GetResourceState('ewe-core') == 'started' then
-                        local cOk, char = pcall(function() return exports['ewe-core']:GetCharacter() end)
-                        if cOk and type(char) == 'table' and type(char.appearance) == 'table' then
-                            restoredViaEwe = pcall(function()
-                                exports['ewe-core']:ApplyAppearance(p, char.appearance)
-                            end)
-                        end
-                    end
-                    if not restoredViaEwe then
-                        for cid, pair in pairs(savedTrunkOutfit.components) do
-                            SetPedComponentVariation(p, cid, pair[1], pair[2], 0)
-                        end
-                    end
-                    savedTrunkOutfit = nil
-                    PlaySoundFrontend(-1, 'BACK', 'HUD_FRONTEND_DEFAULT_SOUNDSET', true)
-                end
-            end
-        end)
-        if not okRun then
-            print(('^3[gem_vehicles]^7 swapTrunkOutfit error: %s'):format(tostring(err)))
-        end
-        isSwappingOutfit = false
-    end)
-end
-
--- Clear transient trunk disguise if player switches characters or updates clothes at a shop
-AddEventHandler('ewe:player:ready', function()
-    savedTrunkOutfit = nil
-end)
-AddEventHandler('ewe:appearance:applied', function()
-    savedTrunkOutfit = nil
-end)
 
 local function getVehicleDims(veh)
     local mdl = GetEntityModel(veh)
@@ -347,27 +242,9 @@ local function toggleDoorList(veh, doorIndices)
     end
 end
 
--- =============================================================================
--- MISSION / EXTERNAL TRUNK OUTFIT SUPPRESSION (AUTO-CLEARS ON RESOURCE STOP)
--- =============================================================================
-local trunkOutfitBlockers = {}
-
-local function isTrunkOutfitBlocked()
-    return next(trunkOutfitBlockers) ~= nil
-end
-
-exports('SetTrunkOutfitEnabled', function(enabled)
-    local owner = GetInvokingResource() or GetCurrentResourceName()
-    if enabled == false then
-        trunkOutfitBlockers[owner] = true
-    else
-        trunkOutfitBlockers[owner] = nil
-    end
-    return not isTrunkOutfitBlocked()
-end)
-
-AddEventHandler('onResourceStop', function(res)
-    trunkOutfitBlockers[res] = nil
+-- Legacy export retained as a harmless no-op (outfits are now 1-slot ewe-inventory items)
+exports('SetTrunkOutfitEnabled', function()
+    return false
 end)
 
 -- =============================================================================
@@ -436,22 +313,6 @@ local function registerVehicleDoorInteractions()
                 toggleDoorList(veh, doors)
             end
         end,
-        secondary    = {
-            key         = 'G',
-            label       = function()
-                return savedTrunkOutfit and 'Restore Outfit (Trunk)' or 'Swap Outfit (Trunk)'
-            end,
-            canInteract = function(ctx)
-                if Config.EnableTrunkOutfitSwap == false or isTrunkOutfitBlocked() or isSwappingOutfit or not isVehicleUnlockedAndAlive(ctx.entity) then return false end
-                local veh = ctx.entity
-                local hasLeft  = hasValidRearDoor(veh, 2, 'door_dside_r')
-                local hasRight = hasValidRearDoor(veh, 3, 'door_pside_r')
-                return (hasLeft and isDoorOpen(veh, 2)) or (hasRight and isDoorOpen(veh, 3))
-            end,
-            onSelect    = function(ctx)
-                swapTrunkOutfit(ctx.entity)
-            end,
-        },
     })
 
     -- Trunk (door 5 — boot) is handled exclusively by `ewe-inventory` to avoid conflicting prompts.

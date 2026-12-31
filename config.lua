@@ -4,7 +4,7 @@ Config = {}
 -- EXTERIOR VEHICLE DOORS, TRUNK & HOOD (VIA gem_interaction)
 -- =============================================================================
 Config.EnableVehicleTrunkAndDoors = true
-Config.EnableTrunkOutfitSwap      = true -- [G] Swap Outfit on open rear van doors (auto-disabled during missions)
+Config.EnableTrunkOutfitSwap      = false -- Retired: outfits are now 1-slot ewe-inventory items (`clothing_outfit`) storable in any trunk!
 Config.VehicleViewDist            = 4.2
 Config.VehicleInteractDist        = 1.85
 Config.VehicleIncludeHood         = true -- Attach 'O' circle to hood (bonnet) when standing at front
