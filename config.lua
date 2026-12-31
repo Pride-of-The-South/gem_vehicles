@@ -39,9 +39,9 @@ Config.SlimJimKey        = 'G'
 Config.SlimJimKeyCode    = 47         -- INPUT_DETONATE (G)
 
 -- =============================================================================
--- VEHICLE DEBUG UI (SHOWN FOR EVERYONE WHEN INTERACTING WITH A VEHICLE)
+-- VEHICLE DEBUG UI (OFF BY DEFAULT — TOGGLE WITH /vehdebug OR F9)
 -- =============================================================================
-Config.DebugUiEnabledByDefault = true
+Config.DebugUiEnabledByDefault = false
 Config.DebugUiCommand          = 'vehdebug'
 Config.DebugUiKey              = 'F9'  -- Rebindable in FiveM Settings -> Key Bindings
 Config.DebugUiMaxDist          = 4.8   -- Proximity (m) on foot to show debug panel for nearest vehicle

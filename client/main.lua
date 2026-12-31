@@ -21,7 +21,7 @@ local hasNearbyLockedCar = false
 local hasAnyRevealed     = false
 local serverHasSlimJim   = false -- Strictly false until confirmed carried in ewe-inventory!
 local lastSlimJimPollAt  = 0
-local debugUiEnabled     = (Config.DebugUiEnabledByDefault ~= false) and (GetResourceKvpInt('gem_veh_debug_hide') ~= 1)
+local debugUiEnabled     = (Config.DebugUiEnabledByDefault == true) and (GetResourceKvpInt('gem_veh_debug_hide') ~= 1)
 local debugUiVisible     = false
 local lastDebugSig       = nil
 
@@ -1490,7 +1490,7 @@ CreateThread(function()
     while true do
         if not debugUiEnabled or IsPauseMenuActive() then
             hideVehDebugUi()
-            Wait(450)
+            Wait(1000)
             goto continue_vehdbg
         end
 
