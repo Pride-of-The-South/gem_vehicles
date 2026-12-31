@@ -53,6 +53,18 @@ end
 -- =============================================================================
 -- SQL CHARACTER / PED NAME AUTO-DETECTION & QUERY (oxmysql)
 -- =============================================================================
+local function getLiveEweCharName(src)
+    if GetResourceState('ewe-core') ~= 'started' then return nil end
+    local ok, char = pcall(function() return exports['ewe-core']:GetCharacter(src) end)
+    if ok and type(char) == 'table' and type(char.identity) == 'table' then
+        local first = trimStr(char.identity.first)
+        local last  = trimStr(char.identity.last)
+        local full  = trimStr(first .. (last ~= '' and (' ' .. last) or ''))
+        if full ~= '' then return full end
+    end
+    return nil
+end
+
 local function buildCharacterListForClient()
     local onlineSet = {}
     local merged = {}
@@ -67,16 +79,18 @@ local function buildCharacterListForClient()
         }
     end
 
-    -- 2. Mark online players & include any online player not yet in SQL
+    -- 2. Mark online players & prefer their live active ewe-core character name!
     for _, sid in ipairs(GetPlayers()) do
         local src = tonumber(sid)
         if src then
             local id = getPlayerIdentifier(src)
             onlineSet[id] = true
-            local fallbackName = GetPlayerName(src) or ('Player ' .. sid)
+            local liveName = getLiveEweCharName(src)
+            local fallbackName = liveName or GetPlayerName(src) or ('Player ' .. sid)
             if merged[id] then
                 merged[id].online = true
                 merged[id].source = src
+                if liveName then merged[id].name = liveName end
             else
                 merged[id] = {
                     identifier = id,
@@ -101,6 +115,8 @@ local function buildCharacterListForClient()
 end
 
 local function resolveCharacterDisplayName(src)
+    local liveName = getLiveEweCharName(src)
+    if liveName then return liveName end
     local id = getPlayerIdentifier(src)
     if sqlCharacters[id] and sqlCharacters[id].name ~= '' then
         return sqlCharacters[id].name
@@ -115,6 +131,43 @@ local function refreshSqlCharacters(cb)
     end
 
     local s = detectedSchema
+
+    -- Native ewe-core schema: `ewe_characters` JOIN `ewe_accounts` (identity_data JSON)
+    if s.isEwe then
+        local q = [[
+            SELECT a.primary_identifier AS _id, c.identity_data AS _identity
+            FROM `ewe_characters` c
+            INNER JOIN `ewe_accounts` a ON a.id = c.account_id
+            WHERE c.deleted_at IS NULL
+            ORDER BY c.id DESC
+            LIMIT 250
+        ]]
+        exports.oxmysql:query(q, {}, function(rows)
+            local fresh = {}
+            local count = 0
+            if type(rows) == 'table' then
+                for _, r in ipairs(rows) do
+                    local id = trimStr(r._id)
+                    if id ~= '' and not fresh[id] and r._identity then
+                        local ok, ident = pcall(json.decode, r._identity)
+                        if ok and type(ident) == 'table' then
+                            local f = trimStr(ident.first)
+                            local l = trimStr(ident.last)
+                            local name = trimStr(f .. (l ~= '' and (' ' .. l) or ''))
+                            if name ~= '' then
+                                fresh[id] = { identifier = id, name = name }
+                                count = count + 1
+                            end
+                        end
+                    end
+                end
+            end
+            sqlCharacters = fresh
+            if cb then cb(count) end
+        end)
+        return
+    end
+
     local cols = { ('`%s` AS _id'):format(s.idCol) }
     if s.charinfoCol then
         cols[#cols + 1] = ('`%s` AS _charinfo'):format(s.charinfoCol)
@@ -181,12 +234,12 @@ local function detectCharacterSqlSchema(cb)
         return
     end
 
-    -- Auto-detect standard RP character tables in the active database
+    -- Auto-detect ewe-core (`ewe_characters` + `ewe_accounts`) or standard RP character tables
     exports.oxmysql:query([[
         SELECT TABLE_NAME, COLUMN_NAME
         FROM INFORMATION_SCHEMA.COLUMNS
         WHERE TABLE_SCHEMA = DATABASE()
-          AND TABLE_NAME IN ('characters', 'users', 'players', 'qbx_players', 'gem_characters')
+          AND TABLE_NAME IN ('ewe_characters', 'ewe_accounts', 'characters', 'users', 'players', 'qbx_players', 'gem_characters')
     ]], {}, function(rows)
         local tables = {}
         if type(rows) == 'table' then
@@ -198,6 +251,15 @@ local function detectCharacterSqlSchema(cb)
                     tables[tn][cn] = r.COLUMN_NAME
                 end
             end
+        end
+
+        if tables['ewe_characters'] and tables['ewe_accounts']
+            and tables['ewe_characters']['identity_data']
+            and tables['ewe_accounts']['primary_identifier'] then
+            detectedSchema = { isEwe = true, table = 'ewe_characters' }
+            print('^2[gem_vehicles]^7 Auto-bound SQL character names to `ewe_characters` (ewe-core).')
+            refreshSqlCharacters(cb)
+            return
         end
 
         local priority = { 'characters', 'players', 'users', 'qbx_players', 'gem_characters' }
@@ -348,6 +410,12 @@ CreateThread(function()
     loadAllOwnedVehicles()
 end)
 
+AddEventHandler('onResourceStart', function(res)
+    if res == 'oxmysql' then
+        SetTimeout(400, loadAllOwnedVehicles)
+    end
+end)
+
 -- =============================================================================
 -- BROADCAST & SYNC HELPERS
 -- =============================================================================
@@ -365,6 +433,17 @@ local function sendIdentityAndStateToPlayer(src)
         })
     end)
 end
+
+-- Resync ownership & refreshed EWE character name whenever a player selects/switches characters
+AddEventHandler('ewe:player:ready', function(src)
+    if src and tonumber(src) and tonumber(src) > 0 then
+        SetTimeout(400, function()
+            if GetPlayerPing(src) > 0 then
+                sendIdentityAndStateToPlayer(src)
+            end
+        end)
+    end
+end)
 
 -- =============================================================================
 -- CORE OWNERSHIP OPERATIONS + SERVER EXPORTS
@@ -538,7 +617,20 @@ RegisterNetEvent('gem_vehicles:setLockState', function(plate, locked, netId)
     local src = source
     local ok, res = SetVehicleLocked(src, plate, locked)
     if ok then
-        TriggerClientEvent('gem_vehicles:applyLockFx', -1, normalizePlate(plate), locked == true, netId)
+        local norm = normalizePlate(plate)
+        -- Enforce lock status server-side too so ewe-inventory trunk access stays 100% synced!
+        if type(netId) == 'number' and netId > 0 then
+            local veh = NetworkGetEntityFromNetworkId(netId)
+            if veh and veh ~= 0 and DoesEntityExist(veh) and GetEntityType(veh) == 2 then
+                if GetPlayerRoutingBucket(src) == GetEntityRoutingBucket(veh) then
+                    local ped = GetPlayerPed(src)
+                    if ped and ped ~= 0 and DoesEntityExist(ped) and #(GetEntityCoords(ped) - GetEntityCoords(veh)) <= 35.0 then
+                        SetVehicleDoorsLocked(veh, locked and 2 or 1)
+                    end
+                end
+            end
+        end
+        TriggerClientEvent('gem_vehicles:applyLockFx', -1, norm, locked == true, netId)
     else
         TriggerClientEvent('gem_vehicles:ownershipActionResult', src, false, tostring(res))
     end

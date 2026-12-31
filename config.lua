@@ -4,9 +4,16 @@ Config = {}
 -- EXTERIOR VEHICLE DOORS, TRUNK & HOOD (VIA gem_interaction)
 -- =============================================================================
 Config.EnableVehicleTrunkAndDoors = true
+Config.EnableTrunkOutfitSwap      = true -- [G] Swap Outfit on open rear van doors (auto-disabled during missions)
 Config.VehicleViewDist            = 4.2
 Config.VehicleInteractDist        = 1.85
 Config.VehicleIncludeHood         = true -- Attach 'O' circle to hood (bonnet) when standing at front
+
+-- Front-trunk (frunk) vehicles where `ewe-inventory` owns the `bonnet` bone for trunk storage.
+-- Suppressing `gem_veh_hood` on these prevents overlapping "Open Hood" vs "Open Trunk" prompts.
+Config.FrontTrunkModels = {
+    [`adder`] = true,
+}
 
 -- =============================================================================
 -- HOOD / BONNET STATS INSPECTION UI
@@ -23,10 +30,11 @@ Config.SmashNoAlarmPoliceChance = 0.35 -- 35% chance smashing a no-alarm Tier 1 
 -- =============================================================================
 -- SLIM JIM (SILENT ENTRY — NO BROKEN WINDOW, NO ALARM, NO POLICE)
 -- =============================================================================
-Config.DefaultHasSlimJim = true -- Temporary: all players can use Slim Jim until inventory system is built
-Config.SlimJimDurationMs = 3200 -- 3.2s door-jimmying animation
+Config.SlimJimItem       = 'slim_jim' -- Registered automatically in ewe-inventory
+Config.DefaultHasSlimJim = true       -- Set false once you want Slim Jim strictly gated to owning the `slim_jim` item
+Config.SlimJimDurationMs = 3200       -- 3.2s door-jimmying animation
 Config.SlimJimKey        = 'G'
-Config.SlimJimKeyCode    = 47   -- INPUT_DETONATE (G)
+Config.SlimJimKeyCode    = 47         -- INPUT_DETONATE (G)
 
 -- =============================================================================
 -- TIER 3 GPS TRACKER (STAY ABOVE 150 KPH OR TRACKER ACTIVATES!)

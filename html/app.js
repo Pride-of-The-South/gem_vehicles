@@ -72,7 +72,9 @@ function updateActionBar(data) {
         return;
     }
     actionLabel.textContent = data.label || 'Working...';
-    const pct = Math.max(0, Math.min(100, (data.progress || 0) * 100));
+    const raw = Number(data.progress) || 0;
+    // Support both 0..1 fractions and 0..100 percentages cleanly (fixes instant-100% fill bug!)
+    const pct = Math.max(0, Math.min(100, raw <= 1.0 ? raw * 100 : raw));
     actionFill.style.width = pct.toFixed(1) + '%';
     actionBar.classList.add('visible');
 }

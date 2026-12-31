@@ -1,10 +1,11 @@
 fx_version 'cerulean'
 game 'gta5'
+lua54 'yes'
 
 name 'gem_vehicles'
 author 'GoPostal / GEM Dev'
-description 'GTA 6-inspired vehicle system: bonnet stats inspection UI, 3-tier security (alarms + 150 kph GPS tracker), Pay & Spray tracker removal, Slim Jim silent entry, and carjacking police alerts'
-version '1.0.0'
+description 'GTA 6-inspired vehicle system: bonnet stats inspection UI, 3-tier security (alarms + 150 kph GPS tracker), Pay & Spray tracker removal, Slim Jim silent entry, SQL ownership & ewe-core/ewe-inventory sync'
+version '1.2.0'
 
 dependency 'gem_interaction'
 
