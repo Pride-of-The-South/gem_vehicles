@@ -19,8 +19,11 @@ local paySprayBlip       = nil
 local removingTracker    = false
 local hasNearbyLockedCar = false
 local hasAnyRevealed     = false
-local serverHasSlimJim   = nil
+local serverHasSlimJim   = false -- Strictly false until confirmed carried in ewe-inventory!
 local lastSlimJimPollAt  = 0
+local debugUiEnabled     = (Config.DebugUiEnabledByDefault ~= false) and (GetResourceKvpInt('gem_veh_debug_hide') ~= 1)
+local debugUiVisible     = false
+local lastDebugSig       = nil
 
 -- Ownership & SQL-synced vehicle state
 local myIdentifier   = nil
@@ -116,10 +119,10 @@ local function hasSlimJim()
         local ok, res = pcall(customSlimJimChecker)
         if ok then return res == true end
     end
-    if serverHasSlimJim ~= nil then
-        return serverHasSlimJim == true
+    if GetResourceState('ewe-inventory') ~= 'started' then
+        return Config.DefaultHasSlimJim == true
     end
-    return Config.DefaultHasSlimJim == true
+    return serverHasSlimJim == true
 end
 
 RegisterNetEvent('gem_vehicles:slimJimStatus', function(has)
@@ -798,6 +801,13 @@ CreateThread(function()
         end
 
         hasNearbyLockedCar = foundLockedNear
+        if foundLockedNear then
+            local now = GetGameTimer()
+            if (now - lastSlimJimPollAt) >= 2200 then
+                lastSlimJimPollAt = now
+                TriggerServerEvent('gem_vehicles:requestSlimJimStatus')
+            end
+        end
 
         -- Clean up blips for owned vehicles that were deleted, released, or destroyed
         for plate, entry in pairs(ownedBlips) do
@@ -1394,9 +1404,272 @@ exports('ToggleOwnedVehicleFriend', function(plate, targetId, targetName)
     return true
 end)
 
+-- =============================================================================
+-- ALWAYS-ON VEHICLE DEBUG UI (WHEN INTERACTING WITH A VEHICLE — /vehdebug / F9)
+-- =============================================================================
+local VEH_CLASS_NAMES = {
+    [0] = 'Compacts', [1] = 'Sedans', [2] = 'SUVs', [3] = 'Coupes', [4] = 'Muscle',
+    [5] = 'Sports Classics', [6] = 'Sports', [7] = 'Super', [8] = 'Motorcycles',
+    [9] = 'Off-Road', [10] = 'Industrial', [11] = 'Utility', [12] = 'Vans',
+    [13] = 'Cycles', [14] = 'Boats', [15] = 'Helicopters', [16] = 'Planes',
+    [17] = 'Service', [18] = 'Emergency', [19] = 'Military', [20] = 'Commercial',
+    [21] = 'Trains', [22] = 'Open Wheel',
+}
+
+local DOOR_SHORT_NAMES = {
+    [0] = 'FL', [1] = 'FR', [2] = 'RL', [3] = 'RR', [4] = 'Hood', [5] = 'Trunk',
+}
+
+local function hideVehDebugUi()
+    if debugUiVisible then
+        debugUiVisible = false
+        lastDebugSig = nil
+        SendNUIMessage({ action = 'vehDebug', show = false })
+    end
+end
+
+local function toggleVehDebugUi()
+    debugUiEnabled = not debugUiEnabled
+    SetResourceKvpInt('gem_veh_debug_hide', debugUiEnabled and 0 or 1)
+    if not debugUiEnabled then
+        hideVehDebugUi()
+        showNotify('Vehicle Debug UI hidden. Use /' .. (Config.DebugUiCommand or 'vehdebug') .. ' or [' .. (Config.DebugUiKey or 'F9') .. '] to show.', 2600, 'info')
+    else
+        lastDebugSig = nil
+        showNotify('Vehicle Debug UI enabled.', 2000, 'success')
+    end
+end
+
+do
+    local cmd = Config.DebugUiCommand or 'vehdebug'
+    RegisterCommand(cmd, toggleVehDebugUi, false)
+    RegisterKeyMapping(cmd, 'Toggle Vehicle Debug UI', 'keyboard', Config.DebugUiKey or 'F9')
+end
+
+local function resolveInteractingVehicle(ped)
+    -- 1. Seated inside a vehicle
+    local veh = GetVehiclePedIsIn(ped, false)
+    if veh ~= 0 and DoesEntityExist(veh) then return veh end
+
+    -- 2. Entering or jacking a vehicle
+    veh = GetVehiclePedIsTryingToEnter(ped)
+    if veh ~= 0 and DoesEntityExist(veh) then return veh end
+
+    -- 3. Actively inspecting bonnet stats card
+    if statsVisible and activeInspectVeh and DoesEntityExist(activeInspectVeh) then
+        return activeInspectVeh
+    end
+
+    -- 4. Currently focused by gem_interaction on a vehicle entity
+    if GetResourceState('gem_interaction') == 'started' then
+        local okF, foc = pcall(function() return exports.gem_interaction:GetFocused() end)
+        if okF and type(foc) == 'table' and foc.entity and foc.entity ~= 0
+           and DoesEntityExist(foc.entity) and IsEntityAVehicle(foc.entity) then
+            return foc.entity
+        end
+    end
+
+    -- 5. Nearest vehicle within Config.DebugUiMaxDist on foot
+    local pPos = GetEntityCoords(ped)
+    local bestVeh, bestDist = 0, (Config.DebugUiMaxDist or 4.8)
+    local vehicles = GetGamePool('CVehicle')
+    for i = 1, #vehicles do
+        local v = vehicles[i]
+        if DoesEntityExist(v) and not IsEntityDead(v) then
+            local d = #(pPos - GetEntityCoords(v))
+            if d < bestDist then
+                bestDist = d
+                bestVeh = v
+            end
+        end
+    end
+    return bestVeh
+end
+
+CreateThread(function()
+    while true do
+        if not debugUiEnabled or IsPauseMenuActive() then
+            hideVehDebugUi()
+            Wait(450)
+            goto continue_vehdbg
+        end
+
+        local ped = PlayerPedId()
+        if not ped or ped == 0 or not DoesEntityExist(ped) then
+            hideVehDebugUi()
+            Wait(450)
+            goto continue_vehdbg
+        end
+
+        local veh = resolveInteractingVehicle(ped)
+        if not veh or veh == 0 or not DoesEntityExist(veh) then
+            hideVehDebugUi()
+            Wait(350)
+            goto continue_vehdbg
+        end
+
+        local now = GetGameTimer()
+        if (now - lastSlimJimPollAt) >= 2500 then
+            lastSlimJimPollAt = now
+            TriggerServerEvent('gem_vehicles:requestSlimJimStatus')
+        end
+
+        local make, model = getVehicleMakeAndModel(veh)
+        local mdlHash     = GetEntityModel(veh)
+        local spawnName   = tostring(GetDisplayNameFromVehicleModel(mdlHash) or '?'):lower()
+        local clsName     = VEH_CLASS_NAMES[GetVehicleClass(veh)] or ('Class ' .. tostring(GetVehicleClass(veh)))
+        local rec, plate  = getOwnedRecord(veh)
+        local isOwner, isFriend = isPlayerOwnerOrFriend(rec)
+        local st          = getVehState(veh)
+        local attached    = GemVehiclesDoors.IsVehicleAttached(veh)
+        local lockStatus  = GetVehicleDoorLockStatus(veh)
+        local isLocked    = lockStatus >= 2
+
+        -- Owner label
+        local ownerTxt, ownerTone = 'Unowned (Street)', nil
+        if rec then
+            if isOwner then
+                ownerTxt, ownerTone = (rec.ownerName or 'You') .. ' (You)', 'ok'
+            elseif isFriend then
+                ownerTxt, ownerTone = (rec.ownerName or 'Friend') .. ' (Shared)', 'info'
+            else
+                ownerTxt, ownerTone = (rec.ownerName or 'Player'), 'warn'
+            end
+        end
+
+        -- Access & Lock label
+        local accessTxt = rec and tostring(rec.accessMode or 'owner') or (attached and 'attached' or 'street')
+        local lockTxt   = (isLocked and 'LOCKED' or 'UNLOCKED') .. ' · ' .. accessTxt
+        local lockTone  = isLocked and 'warn' or 'ok'
+
+        -- Tier label
+        local tierLabels = {
+            [0] = 'Tier 0 (Exempt)',
+            [1] = 'Tier 1 (Everyday)',
+            [2] = 'Tier 2 (Alarm)',
+            [3] = 'Tier 3 (Super + GPS)',
+        }
+        local tierTxt  = tierLabels[st.tier or 0] or ('Tier ' .. tostring(st.tier))
+        local tierTone = (st.tier == 3) and 'err' or ((st.tier == 2) and 'warn' or nil)
+
+        -- Alarm label
+        local alarmTxt, alarmTone = 'No', nil
+        if IsVehicleAlarmActivated(veh) then
+            alarmTxt, alarmTone = 'SOUNDING!', 'err'
+        elseif st.hasAlarm then
+            alarmTxt, alarmTone = 'Yes (Armed)', 'warn'
+        end
+
+        -- Tracker label (Yes / No + live status)
+        local stateCleaned = NetworkGetEntityIsNetworked(veh) and Entity(veh).state and (Entity(veh).state.gemTrackerRemoved == true)
+        if stateCleaned then st.trackerRemoved = true end
+        local speedKph = math.floor(GetEntitySpeed(veh) * 3.6 + 0.5)
+        local trackerTxt, trackerTone = 'No', 'ok'
+        if st.hasTracker then
+            if st.trackerRemoved or rec ~= nil then
+                trackerTxt, trackerTone = 'No (Disabled)', 'ok'
+            elseif st.stolen then
+                local inGrace = (st.trackerArmedAt or 0) > now
+                if inGrace then
+                    local rem = math.max(1, math.ceil((st.trackerArmedAt - now) / 1000))
+                    trackerTxt, trackerTone = ('Yes (Arming %ds)'):format(rem), 'warn'
+                elseif speedKph < (Config.TrackerMinSpeedKph or 150.0) then
+                    trackerTxt, trackerTone = 'Yes (ALERT <150 kph!)', 'err'
+                else
+                    trackerTxt, trackerTone = 'Yes (Active · Safe)', 'warn'
+                end
+            else
+                trackerTxt, trackerTone = 'Yes (150 kph GPS)', 'warn'
+            end
+        end
+
+        -- Slim Jim carried status
+        local slimOk = hasSlimJim()
+        local slimTxt  = slimOk and 'Yes (On Ped)' or 'No (Not Carried)'
+        local slimTone = slimOk and 'ok' or nil
+
+        -- Health & Fuel
+        local engPct  = math.max(0, math.min(100, math.floor((GetVehicleEngineHealth(veh) / 1000.0) * 100.0 + 0.5)))
+        local bodyPct = math.max(0, math.min(100, math.floor((GetVehicleBodyHealth(veh) / 1000.0) * 100.0 + 0.5)))
+        local fuelPct = math.max(0, math.min(100, math.floor(GetVehicleFuelLevel(veh) + 0.5)))
+        local healthTxt  = ('Eng %d%% · Body %d%% · Fuel %d%%'):format(engPct, bodyPct, fuelPct)
+        local healthTone = (engPct < 35) and 'err' or ((engPct < 65) and 'warn' or 'ok')
+
+        -- Speed & Stolen state
+        local stateTag  = st.stolen and 'Stolen' or (attached and 'Attached' or 'Ambient')
+        local speedTxt  = ('%d kph · %s'):format(speedKph, stateTag)
+        local speedTone = st.stolen and 'warn' or nil
+
+        -- Open doors & NetID
+        local openList = {}
+        for dIdx = 0, 5 do
+            if GetIsDoorValid(veh, dIdx) and GetVehicleDoorAngleRatio(veh, dIdx) > 0.2 then
+                openList[#openList + 1] = DOOR_SHORT_NAMES[dIdx] or tostring(dIdx)
+            end
+        end
+        local doorStr = #openList > 0 and table.concat(openList, ',') or 'Closed'
+        local netStr  = NetworkGetEntityIsNetworked(veh) and ('Net#' .. tostring(VehToNet(veh))) or 'Local'
+        local doorsTxt = doorStr .. ' · ' .. netStr
+
+        local title = (make .. ' ' .. model):upper()
+        local plateTxt = (plate and plate ~= '') and plate or '--------'
+        local clsTxt = clsName .. ' · ' .. spawnName
+        local keyHint = Config.DebugUiKey or 'F9'
+        local cmdHint = '/' .. (Config.DebugUiCommand or 'vehdebug')
+
+        local sig = table.concat({
+            title, plateTxt, ownerTxt, lockTxt, tierTxt, alarmTxt, trackerTxt,
+            slimTxt, clsTxt, healthTxt, speedTxt, doorsTxt
+        }, '|')
+
+        if not debugUiVisible or sig ~= lastDebugSig then
+            debugUiVisible = true
+            lastDebugSig = sig
+            SendNUIMessage({
+                action      = 'vehDebug',
+                show        = true,
+                title       = title,
+                plate       = plateTxt,
+                owner       = ownerTxt,
+                ownerTone   = ownerTone,
+                lock        = lockTxt,
+                lockTone    = lockTone,
+                tier        = tierTxt,
+                tierTone    = tierTone,
+                alarm       = alarmTxt,
+                alarmTone   = alarmTone,
+                tracker     = trackerTxt,
+                trackerTone = trackerTone,
+                slimJim     = slimTxt,
+                slimJimTone = slimTone,
+                cls         = clsTxt,
+                health      = healthTxt,
+                healthTone  = healthTone,
+                speed       = speedTxt,
+                speedTone   = speedTone,
+                doors       = doorsTxt,
+                keyHint     = keyHint,
+                cmdHint     = cmdHint,
+            })
+        end
+
+        Wait(250)
+
+        ::continue_vehdbg::
+    end
+end)
+
+exports('SetVehicleDebugUiEnabled', function(enabled)
+    debugUiEnabled = (enabled == true)
+    SetResourceKvpInt('gem_veh_debug_hide', debugUiEnabled and 0 or 1)
+    if not debugUiEnabled then hideVehDebugUi() else lastDebugSig = nil end
+    return debugUiEnabled
+end)
+
 AddEventHandler('onResourceStop', function(res)
     if res ~= GetCurrentResourceName() then return end
     clearPaySprayBlip()
     clearAllOwnedBlips()
     setStatsCardVisible(false, nil)
+    hideVehDebugUi()
 end)

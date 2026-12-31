@@ -259,3 +259,138 @@ html, body {
     background: #ffffff;
     border-radius: 999px;
 }
+
+/* ============================================================================
+   ALWAYS-ON VEHICLE DEBUG UI (TOP-LEFT, UNOBSTRUCTED, DARK FROSTED)
+   ============================================================================ */
+.veh-debug {
+    position: fixed;
+    left: 22px;
+    top: 22px;
+    width: 304px;
+    border-radius: 6px;
+    overflow: hidden;
+    background: rgba(12, 14, 20, 0.84);
+    backdrop-filter: blur(10px);
+    -webkit-backdrop-filter: blur(10px);
+    border: 1px solid rgba(255, 255, 255, 0.12);
+    box-shadow: 0 10px 28px rgba(0, 0, 0, 0.52);
+    opacity: 0;
+    transform: translate3d(-12px, 0, 0);
+    transition: opacity 0.18s ease, transform 0.2s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.veh-debug.visible {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+}
+
+.vd-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 8px 11px;
+    background: rgba(20, 22, 32, 0.92);
+    border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+.vd-title-wrap {
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+}
+
+.vd-kicker {
+    font-size: 10px;
+    font-weight: 800;
+    letter-spacing: 0.1em;
+    color: #facc15;
+    line-height: 1.1;
+}
+
+.vd-name {
+    color: #ffffff;
+    font-size: 14.5px;
+    font-weight: 800;
+    letter-spacing: 0.03em;
+    text-transform: uppercase;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.vd-plate {
+    flex-shrink: 0;
+    padding: 3px 7px;
+    border-radius: 3px;
+    background: rgba(255, 255, 255, 0.10);
+    border: 1px solid rgba(255, 255, 255, 0.18);
+    color: #f8fafc;
+    font-family: "Consolas", "Courier New", monospace;
+    font-size: 11.5px;
+    font-weight: 700;
+    letter-spacing: 0.08em;
+}
+
+.vd-grid {
+    padding: 7px 11px 8px 11px;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+}
+
+.vd-row {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 10px;
+    font-size: 12px;
+    line-height: 1.3;
+}
+
+.vd-k {
+    color: rgba(203, 213, 225, 0.72);
+    font-weight: 600;
+    letter-spacing: 0.02em;
+    flex-shrink: 0;
+}
+
+.vd-v {
+    color: #f1f5f9;
+    font-weight: 700;
+    text-align: right;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    font-variant-numeric: tabular-nums;
+}
+
+.vd-v.tone-ok   { color: #4ade80; }
+.vd-v.tone-warn { color: #facc15; }
+.vd-v.tone-err  { color: #f87171; }
+.vd-v.tone-info { color: #60a5fa; }
+
+.vd-footer {
+    padding: 6px 11px;
+    background: rgba(8, 10, 15, 0.78);
+    border-top: 1px solid rgba(255, 255, 255, 0.08);
+    color: rgba(203, 213, 225, 0.76);
+    font-size: 11px;
+    font-weight: 600;
+    text-align: center;
+    letter-spacing: 0.02em;
+}
+
+.vd-footer kbd {
+    display: inline-block;
+    padding: 1px 5px;
+    margin: 0 2px;
+    border-radius: 3px;
+    background: rgba(255, 255, 255, 0.12);
+    border: 1px solid rgba(255, 255, 255, 0.22);
+    color: #ffffff;
+    font-family: "Consolas", "Courier New", monospace;
+    font-size: 10.5px;
+    font-weight: 700;
+}

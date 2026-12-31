@@ -30,11 +30,21 @@ Config.SmashNoAlarmPoliceChance = 0.35 -- 35% chance smashing a no-alarm Tier 1 
 -- =============================================================================
 -- SLIM JIM (SILENT ENTRY — NO BROKEN WINDOW, NO ALARM, NO POLICE)
 -- =============================================================================
+-- Strictly requires the `slim_jim` item in `ewe-inventory` (carried on ped)
+-- whenever `ewe-inventory` is running. No GI prompt shows unless carried.
 Config.SlimJimItem       = 'slim_jim' -- Registered automatically in ewe-inventory
-Config.DefaultHasSlimJim = true       -- Set false once you want Slim Jim strictly gated to owning the `slim_jim` item
+Config.DefaultHasSlimJim = false      -- Only used as fallback if ewe-inventory is NOT running
 Config.SlimJimDurationMs = 3200       -- 3.2s door-jimmying animation
 Config.SlimJimKey        = 'G'
 Config.SlimJimKeyCode    = 47         -- INPUT_DETONATE (G)
+
+-- =============================================================================
+-- VEHICLE DEBUG UI (SHOWN FOR EVERYONE WHEN INTERACTING WITH A VEHICLE)
+-- =============================================================================
+Config.DebugUiEnabledByDefault = true
+Config.DebugUiCommand          = 'vehdebug'
+Config.DebugUiKey              = 'F9'  -- Rebindable in FiveM Settings -> Key Bindings
+Config.DebugUiMaxDist          = 4.8   -- Proximity (m) on foot to show debug panel for nearest vehicle
 
 -- =============================================================================
 -- TIER 3 GPS TRACKER (STAY ABOVE 150 KPH OR TRACKER ACTIVATES!)

@@ -112,6 +112,34 @@
         </div>
     </div>
 
+    <!-- ALWAYS-ON VEHICLE DEBUG UI (WHEN INTERACTING WITH A VEHICLE) -->
+    <div id="veh-debug" class="veh-debug">
+        <div class="vd-header">
+            <div class="vd-title-wrap">
+                <div class="vd-kicker">VEHICLE DEBUG</div>
+                <div class="vd-name" id="vd-name">UNKNOWN VEHICLE</div>
+            </div>
+            <div class="vd-plate" id="vd-plate">--------</div>
+        </div>
+
+        <div class="vd-grid">
+            <div class="vd-row"><span class="vd-k">Owner</span><span class="vd-v" id="vd-owner">Unowned</span></div>
+            <div class="vd-row"><span class="vd-k">Access / Lock</span><span class="vd-v" id="vd-lock">Unlocked</span></div>
+            <div class="vd-row"><span class="vd-k">Security Tier</span><span class="vd-v" id="vd-tier">Tier 0</span></div>
+            <div class="vd-row"><span class="vd-k">Alarm</span><span class="vd-v" id="vd-alarm">No</span></div>
+            <div class="vd-row"><span class="vd-k">GPS Tracker</span><span class="vd-v" id="vd-tracker">No</span></div>
+            <div class="vd-row"><span class="vd-k">Slim Jim</span><span class="vd-v" id="vd-slimjim">No</span></div>
+            <div class="vd-row"><span class="vd-k">Class / Spawn</span><span class="vd-v" id="vd-class">-</span></div>
+            <div class="vd-row"><span class="vd-k">Health / Fuel</span><span class="vd-v" id="vd-health">-</span></div>
+            <div class="vd-row"><span class="vd-k">Speed / State</span><span class="vd-v" id="vd-speed">-</span></div>
+            <div class="vd-row"><span class="vd-k">Doors / Net</span><span class="vd-v" id="vd-doors">-</span></div>
+        </div>
+
+        <div class="vd-footer" id="vd-hint">
+            Press <kbd id="vd-key">F9</kbd> or <kbd id="vd-cmd">/vehdebug</kbd> to hide
+        </div>
+    </div>
+
     <script src="app.js"></script>
 </body>
 </html>

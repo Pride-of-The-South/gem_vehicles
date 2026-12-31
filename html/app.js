@@ -30,6 +30,51 @@ const actionBar   = document.getElementById('action-bar');
 const actionLabel = document.getElementById('action-label');
 const actionFill  = document.getElementById('action-fill');
 
+const vehDebugEl  = document.getElementById('veh-debug');
+const vdName      = document.getElementById('vd-name');
+const vdPlate     = document.getElementById('vd-plate');
+const vdOwner     = document.getElementById('vd-owner');
+const vdLock      = document.getElementById('vd-lock');
+const vdTier      = document.getElementById('vd-tier');
+const vdAlarm     = document.getElementById('vd-alarm');
+const vdTracker   = document.getElementById('vd-tracker');
+const vdSlimJim   = document.getElementById('vd-slimjim');
+const vdClass     = document.getElementById('vd-class');
+const vdHealth    = document.getElementById('vd-health');
+const vdSpeed     = document.getElementById('vd-speed');
+const vdDoors     = document.getElementById('vd-doors');
+const vdKey       = document.getElementById('vd-key');
+const vdCmd       = document.getElementById('vd-cmd');
+
+function setDebugField(el, text, tone) {
+    if (!el) return;
+    el.textContent = text ?? '-';
+    el.className = 'vd-v' + (tone ? (' tone-' + tone) : '');
+}
+
+function updateDebugCard(data) {
+    if (!vehDebugEl) return;
+    if (!data || !data.show) {
+        vehDebugEl.classList.remove('visible');
+        return;
+    }
+    vdName.textContent  = data.title || 'UNKNOWN VEHICLE';
+    vdPlate.textContent = data.plate || '--------';
+    setDebugField(vdOwner,   data.owner,   data.ownerTone);
+    setDebugField(vdLock,    data.lock,    data.lockTone);
+    setDebugField(vdTier,    data.tier,    data.tierTone);
+    setDebugField(vdAlarm,   data.alarm,   data.alarmTone);
+    setDebugField(vdTracker, data.tracker, data.trackerTone);
+    setDebugField(vdSlimJim, data.slimJim, data.slimJimTone);
+    setDebugField(vdClass,   data.cls,     null);
+    setDebugField(vdHealth,  data.health,  data.healthTone);
+    setDebugField(vdSpeed,   data.speed,   data.speedTone);
+    setDebugField(vdDoors,   data.doors,   null);
+    if (vdKey && data.keyHint) vdKey.textContent = data.keyHint;
+    if (vdCmd && data.cmdHint) vdCmd.textContent = data.cmdHint;
+    vehDebugEl.classList.add('visible');
+}
+
 function titleCase(str) {
     if (!str) return '';
     return str.toLowerCase().replace(/\b\w/g, (c) => c.toUpperCase());
@@ -87,5 +132,7 @@ window.addEventListener('message', (event) => {
         updateStatsCard(msg);
     } else if (msg.action === 'actionBar') {
         updateActionBar(msg);
+    } else if (msg.action === 'vehDebug') {
+        updateDebugCard(msg);
     }
 });

@@ -132,8 +132,7 @@ local function playerHasSlimJimItem(src)
     local ok, has = pcall(function()
         return exports['ewe-inventory']:HasItem(src, Config.SlimJimItem or 'slim_jim', 1, nil, 'carried')
     end)
-    if ok and has == true then return true end
-    return Config.DefaultHasSlimJim == true
+    return ok and has == true
 end
 
 local function sendSlimJimStatus(src)
